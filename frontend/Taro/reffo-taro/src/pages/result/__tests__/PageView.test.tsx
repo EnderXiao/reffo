@@ -199,7 +199,7 @@ describe('结果页', () => {
     expect(screen.queryByText('资格判断0')).toBeNull()
   })
 
-  test('逐项展开真实依据和表达建议，画像默认收起且位于策略之后', () => {
+  test('画像直接展示在差距分析之前，依据和表达建议仍可逐项展开', () => {
     const source = '参与 Node.js 1.5 验收；仅负责部分模块，尚未上线。'
     const current: ProcessResult = {...result, matching: {...result.matching,
       requirement_analysis: requirementAnalysisFixture,
@@ -210,7 +210,10 @@ describe('结果页', () => {
     }}
     render(<PageView {...model} result={current} />)
     expect(screen.queryByText(source)).toBeNull()
-    expect(screen.queryByRole('region', {name: '岗位理想候选人画像'})).toBeNull()
+    const portrait = screen.getByRole('region', {name: '岗位理想候选人画像'})
+    expect(portrait.compareDocumentPosition(screen.getByText('差距分析')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByRole('button', {name: '了解岗位画像'})).toBeNull()
+    expect(screen.queryByRole('button', {name: '收起详情'})).toBeNull()
     const gap = screen.getByText('交付阶段尚未覆盖上线').closest('li')!
     fireEvent.click(within(gap).getByRole('button', {name: '查看依据与建议'}))
     expect(within(gap).getByText(source).tagName).toBe('BLOCKQUOTE')
@@ -221,10 +224,6 @@ describe('结果页', () => {
     expect(within(strategy).getByText('表达示例')).toBeTruthy()
     expect(within(strategy).getByText('此处为表达建议，实际内容请查看相契简历。')).toBeTruthy()
     expect(within(strategy).queryByText('已落实')).toBeNull()
-    const portraitToggle = screen.getByRole('button', {name: '了解岗位画像'})
-    expect(screen.getByText('优化策略').compareDocumentPosition(portraitToggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    fireEvent.click(portraitToggle)
-    expect(screen.getByRole('region', {name: '岗位理想候选人画像'})).toBeTruthy()
   })
 
   test('进入面试建议 tab 时仅渲染稳定原文引用，不展示全文JD', () => {
@@ -411,7 +410,7 @@ describe('策略与生成正文的对应', () => {
     await waitFor(() => expect(container.querySelector('.reffo-result__markdown-line--located')?.textContent)
       .toContain('参与核心业务系统开发并完成模块验收。'))
     await waitFor(() => expect(document.activeElement?.className).toContain('reffo-result__markdown-line--located'))
-    expect(screen.getByRole('status').textContent).toContain('已定位：项目经历 · 业务系统')
+    expect(screen.queryByText(/已定位/)).toBeNull()
   })
 
   test('正文改变后隐藏原落地说明和引用，仍可阅读生成时的建议', () => {

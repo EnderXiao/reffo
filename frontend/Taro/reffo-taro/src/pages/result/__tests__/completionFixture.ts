@@ -5,7 +5,8 @@ export function completionFixture() {
   return createCompletionDocument({documentId: 'fixture-document', blocks: [{blockId: 'bullet', kind: 'bullet', prefix: '- ', segments: [
     {kind: 'text', segmentId: 'start', markdown: '参与需求梳理', origin: 'generated'},
     {kind: 'optional_gap_clause', gapId: 'deliverable', template: 'design_deliverable', ...COMPLETION_TEMPLATES.design_deliverable,
-      candidates: [{text: '页面原型', kind: 'category_example'}], fill: {state: 'empty'}, retainedFacts: []},
+      candidates: [{text: '页面原型', kind: 'category_example'}, {text: '原文设计稿', kind: 'source_reference'}],
+      fill: {state: 'empty'}, retainedFacts: []},
     {kind: 'text', segmentId: 'end', markdown: '，支持评审。', origin: 'generated'},
   ]}]})
 }

@@ -101,7 +101,6 @@ export function ResumePanel({result, companyName, positionName, onOptimizedResum
         }}>重试同步</button>}
       </p>}
       {downloadError && <p className='reffo-completion__error' role='alert'>{downloadError}</p>}
-      {currentReference && <p className='reffo-result__analysis-caption' role='status'>已定位：{currentReference.location}</p>}
       <ResumeDocument document={loaded.document} editor={editor} issues={loaded.issues} referenceLines={referenceLines} referenceAnchor={referenceAnchor} blocked={loaded.blocked} />
       {!editor.active && (editor.error || editor.notice) && <p className={editor.error ? 'reffo-completion__error' : 'reffo-completion__notice'} role={editor.error ? 'alert' : 'status'}>
         {editor.error || editor.notice}

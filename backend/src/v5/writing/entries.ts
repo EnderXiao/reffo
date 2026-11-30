@@ -123,9 +123,26 @@ export function materializeWrittenEntry(entry: z.infer<typeof writtenEntryV2Sche
     return {...paragraph, segments, text: projectFactSegments(segments), evidenceIds: segmentEvidenceIds(segments)}
   })}
 }
-// This parser is for compilation/replay only. Structured-stage acceptance uses
-// entryWritingV4OutputSchema so a new provider cannot return legacy free text.
-export const entryWritingOutputSchema = z.union([entryWritingV6OutputSchema, entryWritingV5OutputSchema, entryWritingV4OutputSchema, entryWritingV3OutputSchema, entryWritingV2OutputSchema, compatibleEntryOutputSchema])
+function omitLegacyGapCandidates(value: unknown, path: string[]): unknown {
+  if (Array.isArray(value)) return value.map(item => omitLegacyGapCandidates(item, path))
+  if (typeof value !== 'object' || value === null) return value
+  const record = value as Record<string, unknown>
+  const [field, ...remaining] = path
+  if (field) return Object.hasOwn(record, field) ? {...record, [field]: omitLegacyGapCandidates(record[field], remaining)} : value
+  if (record.kind === 'dependent_claim') return omitLegacyGapCandidates(record, ['parts'])
+  if ((record.kind === 'optional_gap_clause' || record.kind === 'required_detail_gap') && Object.hasOwn(record, 'candidates')) {
+    const gap = {...record}
+    delete gap.candidates
+    return gap
+  }
+  return value
+}
+
+// Compilation can replay earlier writer outputs. The provider schema accepts only current fields.
+export const entryWritingOutputSchema = z.preprocess(
+  value => omitLegacyGapCandidates(value, ['entries', 'paragraphs', 'segments']),
+  z.union([entryWritingV6OutputSchema, entryWritingV5OutputSchema, entryWritingV4OutputSchema, entryWritingV3OutputSchema, entryWritingV2OutputSchema, compatibleEntryOutputSchema]),
+)
   .transform(output => ({...output, entries: output.entries.map(entry =>
     'text' in entry.paragraphs[0] ? writtenEntrySchema.parse(entry) : materializeWrittenEntry(entry as z.infer<typeof writtenEntryV2Schema>))}))
 export type WrittenEntry = z.infer<typeof writtenEntrySchema>

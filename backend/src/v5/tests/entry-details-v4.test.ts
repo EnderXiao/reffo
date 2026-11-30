@@ -16,7 +16,7 @@ import {collectGaps, applyCompletionCommand, prepareResumeExport, serializeWitho
 
 test('a trailing research blank reuses the known sentence stop and preserves an exactly safe omission', () => {
   const original: EntrySegment[] = [{kind: 'fact', text: '完成访谈并形成研究材料。', evidenceIds: ['research']},
-    {kind: 'optional_gap_clause', detailId: 'finding', template: 'research_finding', candidates: []}]
+    {kind: 'optional_gap_clause', detailId: 'finding', template: 'research_finding'}]
   const normalized = normalizeOptionalGapPunctuation(original)
   expect(projectFactSegments(normalized)).toBe(projectFactSegments(original))
   expect(renderEntrySegments(normalized)).toMatch(/材料，提炼的实际发现为【待完善：.+】。$/u)
@@ -28,7 +28,7 @@ test('a trailing research blank reuses the known sentence stop and preserves an 
 test('punctuation normalization cannot rescue an unfinished required verb or invent a missing stop', () => {
   for (const text of ['采用。', '围绕。', '完成调研材料']) {
     const segments: EntrySegment[] = [{kind: 'fact', text, evidenceIds: ['research']},
-      {kind: 'optional_gap_clause', detailId: 'finding', template: 'research_finding', candidates: []}]
+      {kind: 'optional_gap_clause', detailId: 'finding', template: 'research_finding'}]
     expect(normalizeOptionalGapPunctuation(segments)).toEqual(segments)
   }
 })
@@ -110,7 +110,7 @@ test('local recovery preserves a separately valid cloze when another paragraph b
   const safeParagraph = {unitId: `${f.brief.entryId}:u0`, role: 'detail' as const,
     text: f.source.verbatimText, evidenceIds: [id], segments: [
       {kind: 'fact' as const, text: f.source.verbatimText.replace(/。$/u, ''), evidenceIds: [id]},
-      {kind: 'optional_gap_clause' as const, detailId: detail.detailId, template: 'design_deliverable' as const, candidates: []},
+      {kind: 'optional_gap_clause' as const, detailId: detail.detailId, template: 'design_deliverable' as const},
       {kind: 'fact' as const, text: '。', evidenceIds: [id]},
     ]}
   const rejected = {...safeRecoveredEntry(f.brief), detailAssessments: [detail], paragraphs: [safeParagraph,
@@ -150,7 +150,7 @@ test('v4 preserves four valuable details in one entry even when five-element cov
   f.written.detailAssessments = kinds.map(kind => f.detail(kind, kind))
   f.written.paragraphs = kinds.map(kind => ({role: 'detail', segments: [
     {kind: 'fact', text: f.source.verbatimText.slice(0, -1), evidenceIds: [f.source.evidenceId]},
-    {kind: 'optional_gap_clause', detailId: kind, template: kind, candidates: []},
+    {kind: 'optional_gap_clause', detailId: kind, template: kind},
     {kind: 'fact', text: '。', evidenceIds: [f.source.evidenceId]},
   ]}))
   const compiled = f.compile()
@@ -166,7 +166,7 @@ test('v4 has no per-element, decision-array or segment quota', () => {
   f.written.detailAssessments = Array.from({length: 7}, (_, index) => ({...f.detail(`d${index}`, 'design_deliverable'), subject: `真实模块${index}`}))
   f.written.paragraphs[0].segments = [...f.written.detailAssessments.flatMap((detail, index) => [
     {kind: 'fact' as const, text: `${index ? '，' : ''}参与团队设计辅导系统`, evidenceIds: [f.source.evidenceId]},
-    {kind: 'optional_gap_clause' as const, detailId: detail.detailId, template: 'design_deliverable' as const, candidates: []},
+    {kind: 'optional_gap_clause' as const, detailId: detail.detailId, template: 'design_deliverable' as const},
   ]), {kind: 'fact', text: '。', evidenceIds: [f.source.evidenceId]}]
   expect(entryWritingV4OutputSchema.safeParse(f.wire).success).toBe(true)
 })
@@ -176,7 +176,7 @@ test('optional detail prompts identify their subject without introducing templat
   f.written.detailAssessments = [{...f.detail('deliverable', 'design_deliverable'), subject: '【辅导系统】\n设计'}]
   f.written.paragraphs[0].segments = [
     {kind: 'fact', text: f.source.verbatimText.slice(0, -1), evidenceIds: [f.source.evidenceId]},
-    {kind: 'optional_gap_clause', detailId: 'deliverable', template: 'design_deliverable', candidates: []},
+    {kind: 'optional_gap_clause', detailId: 'deliverable', template: 'design_deliverable'},
     {kind: 'fact', text: '。', evidenceIds: [f.source.evidenceId]},
   ]
   const compiled = f.compile(), gap = collectGaps(compiled.completionDocument)[0]
@@ -191,7 +191,7 @@ test('source-known details must use the admitted answer and cannot be reblanked'
   f.written.detailAssessments = [{...f.detail('deliverable', 'design_deliverable'), sourceState: 'known', answerEvidenceIds: [f.source.evidenceId]}]
   f.written.paragraphs[0].segments = [
     {kind: 'fact', text: f.source.verbatimText.slice(0, -1), evidenceIds: [f.source.evidenceId]},
-    {kind: 'optional_gap_clause', detailId: 'deliverable', template: 'design_deliverable', candidates: []},
+    {kind: 'optional_gap_clause', detailId: 'deliverable', template: 'design_deliverable'},
     {kind: 'fact', text: '。', evidenceIds: [f.source.evidenceId]},
   ]
   expect(f.compile).toThrow()
@@ -211,7 +211,7 @@ test('same-scope answers are fact-gated and admitted before writing, without a n
 test('a detail gap stays attached to its actual practice paragraph', () => {
   const f = fixture(), otherId = 'other-practice'
   const segments: EntrySegment[] = [{kind: 'fact', text: '梳理另一项业务流程', evidenceIds: [otherId]},
-    {kind: 'optional_gap_clause', detailId: 'deliverable', template: 'design_deliverable', candidates: []},
+    {kind: 'optional_gap_clause', detailId: 'deliverable', template: 'design_deliverable'},
     {kind: 'fact', text: '。', evidenceIds: [otherId]}]
   const detail = f.detail('deliverable', 'design_deliverable')
   const inspect = () => inspectEntrySkeleton({requireDetails: true, coverage: f.written.coverage,
@@ -262,7 +262,7 @@ function dependentFixture() {
     sourceSpans: [{sourceBlockId: signal.sourceBlockId, ...signal.sourceSpan}], readiness: signal.readiness,
     qualifiers: ['待补证'], requiredDetailIds: kinds, fillPolicy: 'all_required', parts: [
       {kind: 'fact', text: `；${f.uncertain.verbatimText}`, evidenceIds: [f.uncertain.evidenceId]},
-      ...kinds.map(kind => ({kind: 'required_detail_gap' as const, detailId: kind, template: kind, candidates: []})),
+      ...kinds.map(kind => ({kind: 'required_detail_gap' as const, detailId: kind, template: kind})),
       {kind: 'fact', text: '。', evidenceIds: [f.uncertain.evidenceId]},
     ]}
   f.written.paragraphs[0].segments = [
@@ -282,7 +282,7 @@ test('independent metrics retain separate required fields of the same template w
   f.written.detailAssessments[2].subject = '案例审核流程'
   f.written.detailAssessments.push({...f.detail('case-period', 'metric_period'), subject: '案例沉淀'})
   f.claim.requiredDetailIds = [...f.claim.requiredDetailIds, 'case-period']
-  f.claim.parts.splice(-1, 0, {kind: 'required_detail_gap', detailId: 'case-period', template: 'metric_period', candidates: []})
+  f.claim.parts.splice(-1, 0, {kind: 'required_detail_gap', detailId: 'case-period', template: 'metric_period'})
   const compiled = f.compile(), gaps = collectGaps(compiled.completionDocument)
   expect(gaps).toHaveLength(4)
   const periods = gaps.filter(gap => gap.template === 'metric_period')

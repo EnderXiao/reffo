@@ -250,7 +250,7 @@ test('versioned entry prompt uses strict segments and budgets metadata without i
   expect(old.promptVersion).toBe('5.1.0-p06c-supported-writer-r19')
   expect(next.manifest.promptFilePath).toBe('prompts/P06C-entry.md')
   expect(next.schema).toBe(entryWritingV6OutputSchema)
-  expect(next.promptVersion).toBe('5.7.0-p06c-entry-routed-v6-r10')
+  expect(next.promptVersion).toBe('5.7.0-p06c-entry-routed-v6-r11')
   expect(next.maxOutputTokens).toBe(7200)
   expect(entryWritingPayload(f.entryPlan).outputLength).toEqual(writingPayload(f.base).outputLength)
   expect(next.messages[0].content.length).toBeLessThan(11000)
@@ -542,7 +542,7 @@ test('only an identical same-source research deliverable moves from method to ou
   const outcome = `上述研究${repeated}，作为后续规划依据；新能力上线材料未记录。`
   const paragraphs = [{text: method + '。', evidenceIds: ['research'], segments: [
     {kind: 'fact' as const, text: method, evidenceIds: ['research']},
-    {kind: 'optional_gap_clause' as const, detailId: 'finding', template: 'research_finding' as const, metric: null, candidates: []},
+    {kind: 'optional_gap_clause' as const, detailId: 'finding', template: 'research_finding' as const, metric: null},
     {kind: 'fact' as const, text: '。', evidenceIds: ['research']},
   ]}, {text: outcome, evidenceIds: ['research']}]
   const before = structuredClone(paragraphs)

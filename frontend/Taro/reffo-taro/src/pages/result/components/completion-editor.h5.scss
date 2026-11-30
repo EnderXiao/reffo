@@ -60,7 +60,8 @@
 .reffo-completion__remaining:focus-visible,
 .reffo-completion__row-edit:focus-visible,
 .reffo-completion__action:focus-visible,
-.reffo-completion__candidate:focus-visible {
+.reffo-completion__edit-button:focus-visible,
+.reffo-completion__omit-action:focus-visible {
   outline: 2px solid var(--completion-focus, #a3650d);
   outline-offset: 3px;
 }
@@ -80,13 +81,6 @@
   white-space: normal;
   vertical-align: middle;
   scroll-margin-block: 100px;
-}
-
-.reffo-completion__hint {
-  color: var(--completion-ink);
-  font: inherit;
-  line-height: inherit;
-  overflow-wrap: anywhere;
 }
 
 .reffo-completion__input {
@@ -119,7 +113,6 @@
   overflow-wrap: anywhere;
 }
 
-.reffo-completion__candidates,
 .reffo-completion__actions {
   display: flex;
   flex-wrap: wrap;
@@ -127,7 +120,6 @@
   gap: 7px;
 }
 
-.reffo-completion__candidate,
 .reffo-completion__action {
   box-sizing: border-box;
   max-width: 100%;
@@ -145,22 +137,9 @@
   cursor: pointer;
 }
 
-.reffo-completion__action--primary {
-  border-color: #73551f;
-  color: #ffffff;
-  background: #73551f;
-}
-
-.reffo-completion__actions .reffo-completion__omit {
-  margin-left: auto;
-  padding-right: 0;
-  padding-left: 0;
-  border-color: transparent;
-  background: transparent;
-}
-
 .reffo-completion__action:disabled,
-.reffo-completion__candidate:disabled {
+.reffo-completion__edit-button:disabled,
+.reffo-completion__omit-action:disabled {
   opacity: 0.5;
   cursor: wait;
 }
@@ -183,12 +162,146 @@
   margin-left: 0;
 }
 
-.reffo-completion__row-editor {
-  padding: 10px;
+.reffo-completion__edit-surface {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #efc342;
+  border-radius: 8px;
+  background: #f4f4f4;
 }
 
-.reffo-completion__row-editor .reffo-completion__actions {
-  margin-top: 10px;
+.reffo-completion__row-editor {
+  border-color: #00ca59;
+}
+
+.reffo-completion__gap-editor {
+  display: inline-flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  gap: 12px;
+  margin: 8px 0;
+  vertical-align: middle;
+  white-space: normal;
+}
+
+.reffo-completion__gap-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #8b6200;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.reffo-completion__gap-hint::before,
+.reffo-completion__gap-hint::after {
+  flex: 0 0 var(--resume-paper-inline-padding);
+  height: 1px;
+  background: #f1cc57;
+  content: '';
+}
+
+.reffo-completion__gap-hint::before {
+  margin-inline-start: calc(-1 * var(--resume-paper-inline-padding));
+}
+
+.reffo-completion__gap-hint::after {
+  margin-inline-end: calc(-1 * var(--resume-paper-inline-padding));
+}
+
+.reffo-completion__edit-field {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 38px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #2e2f31;
+  font-family: inherit;
+  font-size: var(--resume-body-font-size);
+  font-weight: var(--resume-body-font-weight);
+  line-height: 22px;
+  outline: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  resize: none;
+  scroll-margin-block: 100px;
+  white-space: pre-wrap;
+  field-sizing: content;
+}
+
+.reffo-completion__edit-field::placeholder {
+  color: #737675;
+  opacity: 1;
+}
+
+.reffo-completion__gap-editor .reffo-completion__edit-field {
+  color: #383838;
+}
+
+.reffo-completion__edit-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 6px;
+}
+
+.reffo-completion__omit-note,
+.reffo-completion__omit-action {
+  color: #6b706d;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.reffo-completion__omit-action {
+  max-width: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+
+.reffo-completion__edit-controls {
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 2PX 6PX rgba(20, 32, 25, 0.1);
+}
+
+.reffo-completion__edit-button {
+  display: grid;
+  width: 42px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.reffo-completion__edit-button img {
+  display: block;
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
 }
 
 .reffo-completion__error,

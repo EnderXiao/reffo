@@ -40,7 +40,7 @@ test.each(['valid', 'corrected_number', 'uncorrected_number', 'empty_note', 'rec
         unprovenAspects: [{text: '目标业务环境', reason: '尚未提供相同业务环境的实践。'}],
         roleBoundary: '团队参与。', supportRelation: 'domain_transfer',
       })), narratives: [], questions: [] }
-    } else if (version === '5.7.0-p06c-entry-routed-v6-r10') {
+    } else if (version === '5.7.0-p06c-entry-routed-v6-r11') {
       if (versions.filter(v => v.includes('-p06c-')).length === 1) expect(input.onContentDelta).toBeFunction()
       expect(input.maxOutputTokens).toBe(7200)
       expect(input.maxProviderAttempts).toBe(1)
@@ -200,7 +200,7 @@ test.each([true, false])('entry preview defers optional clauses until final comp
             ? {...item, status: 'missing', evidenceIds: [], answer: '来源未提供明确业务问题。', resultKind: 'not_applicable'} : item),
           paragraphs: wire.paragraphs.map((paragraph, index) => index ? paragraph : {...paragraph, segments: [
             {kind: 'fact', text: '参与团队产品迭代', evidenceIds: [fact.evidenceId]},
-            {kind: 'optional_gap_clause', detailId: 'actual-problem', template: 'problem', hint: '补充实际解决的问题，说明产品判断如何支持岗位要求的迭代工作。', candidates: []},
+            {kind: 'optional_gap_clause', detailId: 'actual-problem', template: 'problem', hint: '补充实际解决的问题，说明产品判断如何支持岗位要求的迭代工作。'},
             {kind: 'fact', text: '。', evidenceIds: [fact.evidenceId]},
           ]}),
         }

@@ -34,7 +34,7 @@ export function createSingleStepFixture(options: { inlineGap?: boolean } = {}) {
         unprovenAspects: [{text: '目标业务环境', reason: '尚未提供相同业务环境的实践。'}],
         roleBoundary: '团队参与。', supportRelation: 'domain_transfer',
       })), narratives: [], questions: [] }
-    } else if (version === '5.7.0-p06c-entry-routed-v6-r10') {
+    } else if (version === '5.7.0-p06c-entry-routed-v6-r11') {
       expect(input.onContentDelta).toBeFunction()
       expect(input.maxOutputTokens).toBe(7200)
       expect(input.maxProviderAttempts).toBe(1)
@@ -55,7 +55,7 @@ export function createSingleStepFixture(options: { inlineGap?: boolean } = {}) {
               reason: '来源没有明确本人承担的具体分工。', benefit: '说明本人职责边界。'}],
             paragraphs: written.paragraphs.map((paragraph, index) => index ? paragraph : {...paragraph, segments: [
               {kind: 'fact', text: '参与团队产品迭代', evidenceIds: [fact.evidenceId]},
-              {kind: 'optional_gap_clause', detailId: 'fixture-role-detail', template: 'role_detail', hint: '补上你负责的关键环节，让招聘者看清你的个人贡献。', candidates: []},
+              {kind: 'optional_gap_clause', detailId: 'fixture-role-detail', template: 'role_detail', hint: '补上你负责的关键环节，让招聘者看清你的个人贡献。'},
               {kind: 'fact', text: '。', evidenceIds: [fact.evidenceId]},
             ]}),
           }

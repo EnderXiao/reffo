@@ -47,15 +47,15 @@ entry.strategyActions 是旧编辑动作参考；新版以 entry.editorialAction
 
 claim_qualification 类型 detailSeeds 仅为影响事实含义的必要字段，须逐字保留 detailId、subject、detailKind、element 和来源锚点并逐项处置。其他统计解释已分流至面试，不必重建这些空格。sourceClaimTemplates 仅用于确有必要的含义字段，不代表所有统计细节都要写进正文。
 
-不设置全文、每经历、每段或同要素的空位数量上限，也不设最低数量。逐项判断：来源没有答案、依附真实实践、能改善岗位表达或个人贡献理解、一个短语/明确范围/选项可填、与其他缺口不重复。全部满足就保留；资料已完整可以零空。不要把数个问题塞进一格。priority 用于组织，不用于截取前若干项。reason 说明具体缺什么或为何不值得补，不能只写 low_value。已有动作与交付已清楚时，不因缺一个背景或百分比而机械挖空。
+不设置全文、每经历、每段或同要素的空位数量上限，也不设最低数量。逐项判断：来源没有答案、依附真实实践、能改善岗位表达或个人贡献理解、一个短语或明确范围可填、与其他缺口不重复。全部满足就保留；资料已完整可以零空。不要把数个问题塞进一格。priority 用于组织，不用于截取前若干项。reason 说明具体缺什么或为何不值得补，不能只写 low_value。已有动作与交付已清楚时，不因缺一个背景或百分比而机械挖空。
 
-每个空位必须提供 hint，使用一句简短完整的话同时说明“补什么”和“对当前目标岗位有什么具体价值”；岗位价值依据本 entry.targetTaskIds 对应的真实目标或具体贡献，不新增 JD 门槛。不要重复项目全称，不列多个问题，不写下载、省略、核对或免责政策，不使用分号串联。示例：“补一项影响方案选择的用户发现，突出岗位要求的用户研究与产品判断能力。”“补上你负责的关键环节，体现岗位要求的方案推进能力。”“补上优化后的实际数值，让招聘者看清改进效果。”每格只能填一个短答案，不能让用户重写整段。候选仅在编辑器作为参考，不能塞进 hint。
+每个空位必须提供 hint，使用一句简短完整的话同时说明“补什么”和“对当前目标岗位有什么具体价值”；岗位价值依据本 entry.targetTaskIds 对应的真实目标或具体贡献，不新增 JD 门槛。不要重复项目全称，不列多个问题，不写下载、省略、核对或免责政策，不使用分号串联。示例：“补一项影响方案选择的用户发现，突出岗位要求的用户研究与产品判断能力。”“补上你负责的关键环节，体现岗位要求的方案推进能力。”“补上优化后的实际数值，让招聘者看清改进效果。”每格由用户填写一个真实的短答案，不能让用户重写整段，也不提供参考答案。
 
-普通补充：optional_gap_clause={kind,detailId,template,hint,candidates,metric?}，只能用服务器模板。fact 保留已知完整表达；整个可选子句删除后句法和事实仍完整。用完整已知事实承接空位，不能让 fact 末尾留下“针对/提升至/交付”等必须靠未知答案补齐的词。服务端统一编译模板和可安全规范化的边界标点；模型不通过切开数字、移除责任限定或删掉有价值空位修复机械格式。问题空位依附已知问卷、访谈、分析等具体行动，不挂在泛背景或标题重述中。
+普通补充：optional_gap_clause={kind,detailId,template,hint,metric?}，只能用服务器模板。fact 保留已知完整表达；整个可选子句删除后句法和事实仍完整。用完整已知事实承接空位，不能让 fact 末尾留下“针对/提升至/交付”等必须靠未知答案补齐的词。服务端统一编译模板和可安全规范化的边界标点；模型不通过切开数字、移除责任限定或删掉有价值空位修复机械格式。问题空位依附已知问卷、访谈、分析等具体行动，不挂在泛背景或标题重述中。
 
-模板与候选：problem/research_problem 不提供猜测痛点选项；method/role_detail/project_name 只填一个实际短语，不问整段经历。source 候选取同 entry 同 scope 的真实短语，不能把已有答案重新包装成选择题，不能含猜测数值、预设效果或责任升级。有设计实践而具体产物未知，design_deliverable 可用单一 {kind:"design_deliverables"}；实施阶段真实未知，implementation_stage 可用单一 {kind:"implementation_stages"}；这些仅是类别示例，不预设实际经历。指标解释模板不用于新简历正文。
+method/role_detail/project_name 只填一个实际短语。有真实设计实践而具体产物未知时，可用 design_deliverable；实施阶段真实未知时，可用 implementation_stage。指标解释模板不用于新简历正文。
 
-metric_detail 保留原窄用途：已有真实比较唯一缺数值、单位或月份；额外 metric={evidenceId,object,missing:"value"|"unit"|"month",before,after}，before/after 逐字取自同一个来源，candidates=[]。保留原对象、已知数字和比较关系于同一个完整 fact 分句；不挖已有值，不切数字，不创造比较或方向。自然缺口仅允许截断的比较终点、已有数值未记录单位、已有比较未记录月份。多项待核实口径不用 metric_detail。其他模板 metric 省略或 null。
+metric_detail 保留原窄用途：已有真实比较唯一缺数值、单位或月份；额外 metric={evidenceId,object,missing:"value"|"unit"|"month",before,after}，before/after 逐字取自同一个来源。保留原对象、已知数字和比较关系于同一个完整 fact 分句；不挖已有值，不切数字，不创造比较或方向。自然缺口仅允许截断的比较终点、已有数值未记录单位、已有比较未记录月份。多项待核实口径不用 metric_detail。其他模板 metric 省略或 null。
 
 entry.sourceUncertainties 是同经历原始疑点目录。每条在 uncertaintyResolutions 恰好处置一次，保留 {uncertaintyId,action:"dependent_claim"|"use_safe_facts"|"omit",claimId:string|null,reason:"metadata_fields"|"requires_evidence"|"conflict"|"safe_alternative"|"unrelated",explanation}。根据 informationRouting 使用已准入来源片段并把指标解释交给面试时，选择 use_safe_facts，explanation 说明来源已保留与面试准备的去向；不是把结果写成“已核对”。明确争议、尚未成立或无可靠来源片段时，use_safe_facts/omit，保留独立已知行动。不能通过更换引用、放进摘要或填写格把未证实结果变成确定成果。
 
@@ -63,7 +63,7 @@ dependent_claim 只用于确实缺少影响含义的实施状态等必要短答�
 
 普通正文只能引用 entry.facts 的准入片段；gapContextFacts 只用于查重和确认已有答案，不能作为新事实引用。fact.text 不含自由提示、HTML、换行或待完善标识。纠正仍遵循相同路由，只改问题项，并保留该 entry 其他已通过事实；按 Schema 返回完整 entry。
 
-新版决策与回执：entry.detailSeeds 是服务端已有的必处置候选；每个 detailId 必须在 detailAssessments 恰好出现一次且保留同类型、同要素、同来源锚点，不能返回空清单跳过。发现其他值得补充的具体事实，可用 local: 开头的 detailId；服务端校验后统一编号。不是每个候选都需要挖空：已有答案 use_source/keep，无价值或需重新取证 omit 并给具体原因。research_finding 仅补一条真实研究发现，不等于材料已采纳或产生收益，候选为空。问卷数量、访谈次数、报告名称和“形成调研报告”属于研究方法、规模或交付物，不能作为具体研究发现的答案。例如“回收367份问卷并形成用户研究报告”没有回答用户的何种行为、需求或障碍被发现；不得用报告标题将该候选处置为 use_source/keep。只有来源明确记录一项实际观察、结论或洞察时，才可引用它并在正文直接使用。已有具体研究实践、上下文完整且该发现有助于解释岗位贡献时，对缺失的发现评估 supplement，将空位作为已知调研动作后可删除的短子句，只需本人补一条具体发现；不要求补整段研究经历，也不因此假定业务采纳或效果。确实不值得补或需重新研究时可以 omit，但须给与该实践相关的具体原因。重要信息断点扫描必须覆盖该条完整 context；没有值得留白时说明各候选为何不留，不机械生成空位。
+新版决策与回执：entry.detailSeeds 是服务端已有的必处置候选；每个 detailId 必须在 detailAssessments 恰好出现一次且保留同类型、同要素、同来源锚点，不能返回空清单跳过。发现其他值得补充的具体事实，可用 local: 开头的 detailId；服务端校验后统一编号。不是每个候选都需要挖空：已有答案 use_source/keep，无价值或需重新取证 omit 并给具体原因。research_finding 仅补一条真实研究发现，不等于材料已采纳或产生收益。问卷数量、访谈次数、报告名称和“形成调研报告”属于研究方法、规模或交付物，不能作为具体研究发现的答案。例如“回收367份问卷并形成用户研究报告”没有回答用户的何种行为、需求或障碍被发现；不得用报告标题将该候选处置为 use_source/keep。只有来源明确记录一项实际观察、结论或洞察时，才可引用它并在正文直接使用。已有具体研究实践、上下文完整且该发现有助于解释岗位贡献时，对缺失的发现评估 supplement，将空位作为已知调研动作后可删除的短子句，只需本人补一条具体发现；不要求补整段研究经历，也不因此假定业务采纳或效果。确实不值得补或需重新研究时可以 omit，但须给与该实践相关的具体原因。重要信息断点扫描必须覆盖该条完整 context；没有值得留白时说明各候选为何不留，不机械生成空位。
 
 每个 paragraph 的 unitId 使用当前 entryId 加 :u0/:u1 等局部唯一标识，服务端会统一编号。actionReceipts 是数组，每项 {actionId,unitIds,evidenceIds,detailIds,coveredAspectIds}；只可引用本 entry.editorialActions 的动作与 successConditions 中的 aspectId。unitIds 必须对应本条实际段落，evidenceIds 必须来自本条 facts。仅引用同一证据不等于落实策略：逐方面对照真实文字，不确定或未落实的方面不列入 coveredAspectIds。一个段落可关联多个动作；无法执行的动作返回空覆盖，不能为完成动作编造事实。新候选留空后不自报已补全。
 

@@ -28,7 +28,7 @@ describe('相契简历原位填写', () => {
     expect(screen.getByRole('button', {name: '填写实际交付名称'})).toBeTruthy()
   })
 
-  test('正文前不展示修改清单，仍能定位岗位策略传入的当前锚点', () => {
+  test('正文前不展示修改清单和定位提示，仍能高亮当前锚点', () => {
     const result = completionResult(), document = result.optimized.completion_document!
     result.optimized.change_manifest = {version: 'resume-change-manifest-v1', documentId: document.documentId, revision: document.revision,
       items: [{actionId: 'action-1', category: 'adopted', description: '调整说明', anchors: []}],
@@ -38,11 +38,11 @@ describe('相契简历原位填写', () => {
     expect(screen.queryByText('本次简历调整')).toBeNull()
     expect(screen.queryByText('调整说明')).toBeNull()
     expect(screen.queryByText('本版未保留独立研究项目。')).toBeNull()
-    expect(screen.getByText('已定位：工作经历第一行')).toBeTruthy()
+    expect(screen.queryByText(/已定位/)).toBeNull()
     expect(globalThis.document.querySelector('[data-block-id="bullet"]')?.classList.contains('reffo-result__markdown-line--located')).toBe(true)
   })
 
-  test('v4单格只显示一份单句提示，输入例子不重复提示且无需本人核对', async () => {
+  test('v4单格只显示一份单句提示，填写后可直接保存', async () => {
     const base = completionFixture()
     const document = createCompletionDocument({...base, schemaVersion: 'resume-completion-v4', blocks: base.blocks.map(block => ({...block,
       segments: block.segments.map(segment => segment.kind === 'optional_gap_clause' ? {...segment, detailId: 'deliverable-detail',
@@ -52,7 +52,6 @@ describe('相契简历原位填写', () => {
       onCompletionDocumentChange={commit} />)
     const hint = '补上你交付的设计产物，体现方案落地能力。'
     expect(screen.getAllByText(hint)).toHaveLength(1)
-    expect(screen.queryByRole('button', {name: '类别示例：页面原型'})).toBeNull()
     fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
     expect(screen.getAllByText(hint)).toHaveLength(1)
     expect(screen.getByLabelText('实际交付名称').getAttribute('placeholder')).toBe('实际交付名称')
@@ -63,16 +62,20 @@ describe('相契简历原位填写', () => {
     expect(commit.mock.calls[0][0].blocks[0].segments[1].fill).toMatchObject({state: 'filled', value: '业务流程原型'})
   })
 
-  test('候选只填草稿，保存仅替换目标空位且保留局部编辑', async () => {
+  test('旧简历的候选项不展示，手动填写仅更新目标空位', async () => {
     const onDocument = jest.fn()
     render(<Harness onDocument={onDocument} />)
     fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
-    expect(screen.getByLabelText('实际交付名称')).toBeTruthy()
+    const input = screen.getByLabelText('实际交付名称') as HTMLTextAreaElement
+    expect(input.value).toBe('')
     expect(screen.getAllByText(renderCompletionHint(findGap(completionFixture(), 'deliverable')!))).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', {name: '类别示例：页面原型'}))
+    expect(screen.queryByRole('button', {name: '类别示例：页面原型'})).toBeNull()
+    expect(screen.queryByRole('button', {name: '源文参考：原文设计稿'})).toBeNull()
+    expect(screen.queryByText(/参考项可继续修改/)).toBeNull()
+    fireEvent.change(input, {target: {value: '收银页面交互稿'}})
     expect(onDocument).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', {name: '保存'}))
-    await waitFor(() => expect(screen.getByRole('button', {name: '修改实际交付名称'}).textContent).toBe('页面原型'))
+    await waitFor(() => expect(screen.getByRole('button', {name: '修改实际交付名称'}).textContent).toBe('收银页面交互稿'))
     const doc = onDocument.mock.calls[0][0] as ResumeCompletionDocument
     expect(doc.blocks[0].segments[0]).toEqual(completionFixture().blocks[0].segments[0])
     expect(doc.blocks[0].segments[2]).toEqual(completionFixture().blocks[0].segments[2])
@@ -94,14 +97,15 @@ describe('相契简历原位填写', () => {
     expect(onDocument.mock.calls.map(call => call[0].revision)).toEqual([1, 1])
   })
 
-  test.each(['不补充，移除补充分句', '保存'])('移除失败后通过“%s”重试原提交并保留撤销', async retryLabel => {
+  test.each(['Enter', '保存'])('移除失败后通过“%s”重试原提交并保留撤销', async retryAction => {
     const commit = jest.fn().mockRejectedValueOnce(new Error('磁盘写入失败')).mockResolvedValue(undefined)
     const onDocument = jest.fn()
     render(<Harness commit={commit} onDocument={onDocument} />)
     fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
-    fireEvent.click(screen.getByRole('button', {name: '不补充，移除补充分句'}))
+    fireEvent.click(screen.getByRole('button', {name: '保存'}))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('未保存，可重试'))
-    fireEvent.click(screen.getByRole('button', {name: retryLabel}))
+    if (retryAction === 'Enter') fireEvent.keyDown(screen.getByLabelText('实际交付名称'), {key: 'Enter'})
+    else fireEvent.click(screen.getByRole('button', {name: '保存'}))
     await waitFor(() => expect(screen.queryByLabelText('实际交付名称')).toBeNull())
     expect(onDocument.mock.calls.map(call => call[0].revision)).toEqual([1, 1])
     expect(serializeDraft(onDocument.mock.calls[1][0])).toBe('- 参与需求梳理，支持评审。')
@@ -148,7 +152,7 @@ describe('相契简历原位填写', () => {
     fireEvent.click(screen.getByRole('button', {name: '取消'}))
     expect(screen.getByRole('button', {name: '填写实际交付名称'})).toBeTruthy()
     fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
-    fireEvent.click(screen.getByRole('button', {name: '不补充，移除补充分句'}))
+    fireEvent.click(screen.getByRole('button', {name: '保存'}))
     await waitFor(() => expect(screen.queryByLabelText('实际交付名称')).toBeNull())
     expect(screen.queryByText('，交付设计产物')).toBeNull()
     fireEvent.click(screen.getByRole('button', {name: '撤销移除'}))
@@ -161,7 +165,7 @@ describe('相契简历原位填写', () => {
     const onDocument = jest.fn()
     render(<Harness commit={commit} onDocument={onDocument} />)
     fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
-    fireEvent.click(screen.getByRole('button', {name: '不补充，移除补充分句'}))
+    fireEvent.click(screen.getByRole('button', {name: '保存'}))
     await waitFor(() => expect(screen.queryByLabelText('实际交付名称')).toBeNull())
     fireEvent.click(screen.getByRole('button', {name: '撤销移除'}))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('撤销未保存'))
@@ -184,7 +188,7 @@ describe('相契简历原位填写', () => {
     expect(serializeDraft(onDocument.mock.calls[0][0])).toBe('- 参与需求梳理，支持评审。')
   })
 
-  test('组合输入的 Enter 不保存，空白保存仍为待填', async () => {
+  test('组合输入的 Enter 不保存，空白确认只移除可选补充分句', async () => {
     const onDocument = jest.fn()
     render(<Harness onDocument={onDocument} />)
     fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
@@ -197,7 +201,8 @@ describe('相契简历原位填写', () => {
     fireEvent.change(input, {target: {value: '   '}})
     fireEvent.click(screen.getByRole('button', {name: '保存'}))
     await waitFor(() => expect(screen.queryByLabelText('实际交付名称')).toBeNull())
-    expect(screen.getByText('还有 1 处待补')).toBeTruthy()
+    expect(serializeDraft(onDocument.mock.calls[0][0])).toBe('- 参与需求梳理，支持评审。')
+    expect(screen.getByRole('button', {name: '撤销移除'})).toBeTruthy()
   })
 
   test('认证 PDF 下载保留在线文档，编辑时禁止下载', async () => {

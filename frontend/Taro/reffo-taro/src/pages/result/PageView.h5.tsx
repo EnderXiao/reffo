@@ -326,8 +326,8 @@ function AnalysisDetail({label, value, quote = false}: {label: string; value: st
     <div className='reffo-result__analysis-detail-row'>
       <span className='reffo-result__analysis-detail-label'>{label}</span>
       {quote
-        ? <blockquote className='reffo-result__analysis-detail-value reffo-result__analysis-source'>{value}</blockquote>
-        : <p className='reffo-result__analysis-detail-value reffo-result__analysis-copy'>{value}</p>}
+        ? <blockquote className='reffo-result__analysis-detail-value'>{value}</blockquote>
+        : <p className='reffo-result__analysis-detail-value'>{value}</p>}
     </div>
   )
 }
@@ -354,6 +354,10 @@ function AnalysisPanel({result, onLocateReference}: {
         <Text className={classNames('reffo-result__grade', {'reffo-result__grade--pending': grade === '待评估'})}>{grade}</Text>
         <Text className='reffo-result__grade-label'>岗位匹配度</Text>
       </View>
+
+      {hasPortrait && <div className='reffo-result__portrait'>
+        <RequirementAnalysisPanel value={result.matching.requirement_analysis} />
+      </div>}
 
       <View className='reffo-result__alert reffo-result__alert--danger'>
         <View className='reffo-result__alert-heading'>
@@ -423,7 +427,7 @@ function AnalysisPanel({result, onLocateReference}: {
                     {(item.actionOutcome || item.outcome) && <span className='reffo-result__analysis-outcome-label'>{outcomeLabel}</span>}
                     {(item.actionOutcome || item.outcome || item.rationale || item.sourceQuote || item.optimizedContent || related.length > 0) && (
                       <AnalysisDisclosure label={item.actionOutcome || item.outcome ? '查看说明与正文' : '查看策略依据'}>
-                        {(item.actionOutcome || item.outcome) && <div className='reffo-result__strategy-outcome'>
+                        {(item.actionOutcome || item.outcome) && <>
                           <AnalysisDetail label='本次处理' value={item.actionOutcome?.explanation || item.outcome?.explanation || ''} />
                           {reference && <>
                             <AnalysisDetail label='简历位置' value={reference.location} />
@@ -431,7 +435,7 @@ function AnalysisPanel({result, onLocateReference}: {
                             {canLocate && <button type='button' className='reffo-result__analysis-toggle reffo-result__strategy-locate'
                               onClick={() => onLocateReference(reference)}>在相契简历中查看</button>}
                           </>}
-                        </div>}
+                        </>}
                         {item.remainingAspects?.map((aspect, index) => <AnalysisDetail key={index} label='仍需回应' value={aspect} />)}
                         <AnalysisDetail label='为什么调整' value={item.rationale} />
                         {related.map(gap => <div key={gap.id}>
@@ -455,12 +459,6 @@ function AnalysisPanel({result, onLocateReference}: {
           </>
         ) : <EmptyText />}
       </View>
-
-      {hasPortrait && <div className='reffo-result__portrait-secondary'>
-        <AnalysisDisclosure label='了解岗位画像'>
-          <RequirementAnalysisPanel value={result.matching.requirement_analysis} />
-        </AnalysisDisclosure>
-      </div>}
     </View>
   )
 }

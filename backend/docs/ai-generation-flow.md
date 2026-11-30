@@ -201,7 +201,7 @@ User Prompt 会把服务器生成的阶段 payload 放在 `UNTRUSTED_INPUT_JSON`
 
 ### N9 P06C entry writer
 
-- 当前 Prompt 版本为 entry 变体 `5.7.0-p06c-entry-routed-v6-r10`。
+- 当前 Prompt 版本为 entry 变体 `5.7.0-p06c-entry-routed-v6-r11`。
 - 输入先由服务端根据 P05 计划生成 entry plan。每个 entry 按岗位、简历 scope 和章节分组，payload 提供准入 facts、同 scope gap context、source uncertainties、information routing、preparation topics、project identity、detail seeds、editorial/strategy actions、目标任务和长度/版面预算。外层还含写作策略、候选身份、岗位定向信息和必需 entry IDs。
 - 模型输出 `contractVersion=entry-writing-v6` 和 `entries[]`。每条包含 coverage、detailAssessments、uncertaintyResolutions、actionReceipts 及 paragraphs/segments。业务经历由模型给出五要素 coverage，辅助条目由服务端按条目类型补齐。正文段落均需通过来源校验。
 - 提示词要求只用当前 entry 已准入 facts，保留数字、归属、阶段与限定条件；区分正文短空和面试准备主题；结果区分交付物、采纳和收益；不能把行动回执或准备事项伪装成已完成事实。
@@ -252,7 +252,7 @@ User Prompt 会把服务器生成的阶段 payload 放在 `UNTRUSTED_INPUT_JSON`
 | P03 | [P03-targeted.md](../src/v5/prompts/P03-targeted.md) | `5.1.0-p03-job-fit-map-r17` |
 | P03R | [P03R-targeted.md](../src/v5/prompts/P03R-targeted.md) | `5.1.0-p03r-job-fit-map-repair-r18` |
 | P04 | [P04.md](../src/v5/prompts/P04.md) | `5.0.0-p04-strategy-resolution-r2` |
-| P06C | [P06C-entry.md](../src/v5/prompts/P06C-entry.md) | `5.7.0-p06c-entry-routed-v6-r10` |
+| P06C | [P06C-entry.md](../src/v5/prompts/P06C-entry.md) | `5.7.0-p06c-entry-routed-v6-r11` |
 | P10 | [P10.md](../src/v5/prompts/P10.md) | `5.1.0-p10-interview-links-v5-r16` |
 | P10R | [P10R.md](../src/v5/prompts/P10R.md) | `5.1.0-p10r-interview-links-v5-r16` |
 

@@ -19,7 +19,8 @@ export interface GapField {
   benefit: string
   /** The complete, single-sentence inline prompt used by v4. */
   hint?: string
-  candidates: Array<{ text: string; kind: 'source_reference' | 'category_example' }>
+  /** Historical drafts may include these values in their stored Markdown fingerprint. */
+  candidates?: Array<{ text: string; kind: 'source_reference' | 'category_example' }>
   fill: GapFill
   unitId?: string
   actionIds?: string[]
@@ -181,9 +182,11 @@ export function escapeCompletionValue(value: string): string {
 
 export function renderCompletionPlaceholder(gap: GapField, required = false): string {
   if (gap.hint) return `【待完善：${gap.hint}】`
-  const references = gap.candidates.some(candidate => candidate.kind === 'category_example')
-    ? `；类别示例“${gap.candidates.filter(candidate => candidate.kind === 'category_example').map(candidate => candidate.text).join('/')}”，可组合且须确实完成`
-    : gap.candidates.length ? `；可参考“${gap.candidates.map(candidate => candidate.text).join('/')}”，须实际适用` : ''
+  const legacyCandidates = gap.candidates ?? []
+  const categories = legacyCandidates.filter(candidate => candidate.kind === 'category_example')
+  const references = categories.length
+    ? `；类别示例“${categories.map(candidate => candidate.text).join('/')}”，可组合且须确实完成`
+    : legacyCandidates.length ? `；可参考“${legacyCandidates.map(candidate => candidate.text).join('/')}”，须实际适用` : ''
   const omission = gap.template === 'identity_name' ? '未填写时下载省略姓名，文件使用中性名称'
     : required ? '必要信息未填齐时，下载省略整条关联结果' : `无法确认时删去“${gap.prefix}……${gap.suffix}”分句`
   return `【待完善：${gap.instruction}${references}；${gap.benefit}；${omission}】`
@@ -283,13 +286,12 @@ function validGapField(value: Record<string, unknown>, version: ResumeCompletion
   if (value.element !== template.element || typeof value.prefix !== 'string' || value.prefix.length > 1024 || (value.template !== 'identity_name' && !value.prefix) || typeof value.suffix !== 'string'
     || value.suffix.length > 1024 || /[\r\n【】<>]/u.test(value.prefix + value.suffix)
     || !shortString(value.label) || !shortString(value.instruction, 1024) || !shortString(value.benefit, 1024)
-    || /[【】]/u.test(`${value.label}${value.instruction}${value.benefit}`) || !validFill(value.fill)
-    || !Array.isArray(value.candidates) || value.candidates.length > 3) return false
+    || /[【】]/u.test(`${value.label}${value.instruction}${value.benefit}`) || !validFill(value.fill)) return false
   if (value.template !== 'metric_detail' && (value.prefix !== template.prefix || value.suffix !== template.suffix)) return false
   if (value.template === 'metric_detail' && !value.prefix.startsWith('，')) return false
-  if (!value.candidates.every(candidate => record(candidate) && ['source_reference', 'category_example'].includes(String(candidate.kind))
-    && shortString(candidate.text, 96) && !/[【】“”]/u.test(candidate.text))) return false
-  return true
+  return value.candidates === undefined || (Array.isArray(value.candidates) && value.candidates.length <= 3
+    && value.candidates.every(candidate => record(candidate) && ['source_reference', 'category_example'].includes(String(candidate.kind))
+      && shortString(candidate.text, 96) && !/[【】“”]/u.test(candidate.text)))
 }
 
 function validGap(value: Record<string, unknown>, version: ResumeCompletionDocument['schemaVersion']): value is Record<string, unknown> & ResumeGapSegment {
@@ -326,7 +328,7 @@ export function attachIdentityCompletion(document: ResumeCompletionDocument, inp
   if (collectGaps(next).some(gap => gap.kind === 'identity_gap')) return next
   const name = normalizeGapValue(input.name ?? '')
   const gap: ResumeIdentityGap = {kind: 'identity_gap', gapId: `${document.documentId}:identity:name`, detailId: 'identity:name',
-    template: 'identity_name', ...COMPLETION_TEMPLATES.identity_name, candidates: [], fill: name ? {state: 'filled', value: name, origin: 'user'} : {state: 'empty'},
+    template: 'identity_name', ...COMPLETION_TEMPLATES.identity_name, fill: name ? {state: 'filled', value: name, origin: 'user'} : {state: 'empty'},
     ...(isCompletionV4(document) ? {hint: COMPLETION_HINTS.identity_name} : {}),
     ...(input.actionIds ? {actionIds: [...input.actionIds]} : {})}
   // A known name belongs to the source header; only absent identity becomes a user gap.
@@ -381,7 +383,7 @@ export function validateCompletionDocument(value: unknown, expectedMarkdown?: st
           detailIds.add(gap.detailId!)
         }
         length += gap.prefix.length + gap.suffix.length + gap.label.length + gap.instruction.length + gap.benefit.length
-          + gap.candidates.reduce((sum, candidate) => sum + candidate.text.length, 0)
+          + (gap.candidates ?? []).reduce((sum, candidate) => sum + candidate.text.length, 0)
           + (gap.kind === 'optional_gap_clause' ? gap.retainedFacts.reduce((sum, anchor) => sum + anchor.exactText.length, 0) : 0)
           + (gap.fill.state === 'filled' ? gap.fill.value.length : 0)
         addId(gap.gapId, blockId)
@@ -587,21 +589,16 @@ function unresolvedMarkers(document: ResumeCompletionDocument): CompletionIssue[
 
 function legacyGap(marker: string, template: Exclude<GapTemplate, 'metric_detail'>, gapId: string): ResumeGapSegment | undefined {
   const base = COMPLETION_TEMPLATES[template]
-  const gap: ResumeGapSegment = {kind: 'optional_gap_clause', gapId, template, ...base, candidates: [], fill: {state: 'empty'}, retainedFacts: []}
+  const gap: ResumeGapSegment = {kind: 'optional_gap_clause', gapId, template, ...base, fill: {state: 'empty'}, retainedFacts: []}
   if (marker === renderCompletionPlaceholder(gap)) return gap
-  if (template === 'design_deliverable') {
-    gap.candidates = ['需求文档', '页面原型', '交互流程'].map(text => ({text, kind: 'category_example'}))
-    if (marker === renderCompletionPlaceholder(gap)) return gap
-  }
-  const source = marker.match(/；可参考“([^”]+)”，须实际适用/u)
-  if (source && !['problem', 'research_problem'].includes(template)) {
-    const values = source[1].split('/')
-    if (values.length <= 3 && values.every(value => /^[\p{L}\p{M} ·-]+$/u.test(value))) {
-      gap.candidates = values.map(text => ({text, kind: 'source_reference'}))
-      if (marker === renderCompletionPlaceholder(gap)) return gap
-    }
-  }
-  return undefined
+  if (template === 'problem' || template === 'research_problem') return undefined
+  const categories = template === 'design_deliverable' && marker.match(/；类别示例“([^”]+)”，可组合且须确实完成/u)
+  const legacyValues = categories || marker.match(/；可参考“([^”]+)”，须实际适用/u)
+  if (!legacyValues) return undefined
+  const values = legacyValues[1].split('/')
+  if (values.length > 3 || !values.every(value => value.length <= 96 && /^[\p{L}\p{M} ·-]+$/u.test(value))) return undefined
+  gap.candidates = values.map(text => ({text, kind: categories ? 'category_example' : 'source_reference'}))
+  return marker === renderCompletionPlaceholder(gap) ? gap : undefined
 }
 
 export function migrateLegacyCompletion(markdown: string, options: CompletionOptions = {}): CompletionLoadResult {

@@ -39,7 +39,7 @@ function fixture(withGap = true) {
     wire.entries[0]!.detailAssessments = [detail]
     wire.entries[0]!.paragraphs[1]!.segments = [
       {kind: 'fact', text: source.verbatimText.slice(0, -1), evidenceIds: [source.evidenceId]},
-      {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind, candidates: []},
+      {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind},
       {kind: 'fact', text: '。', evidenceIds: [source.evidenceId]},
     ]
   }

@@ -8,7 +8,7 @@ import {
 
 function fixture(template: GapTemplate = 'research_problem'): ResumeCompletionDocument {
   const gap: ResumeGapSegment = {kind: 'optional_gap_clause', gapId: 'gap-1', template, ...COMPLETION_TEMPLATES[template],
-    candidates: [], fill: {state: 'empty'}, retainedFacts: []}
+    fill: {state: 'empty'}, retainedFacts: []}
   const before = template === 'metric_detail' ? '完成率基线为63.02%' : '负责问卷与访谈'
   if (template === 'metric_detail') {
     gap.prefix = '，完成率从63.02%提升至'
@@ -327,13 +327,14 @@ describe('legacy and recovery', () => {
     }
   })
 
-  test('legacy category references remain choices rather than facts', () => {
+  test('legacy category text preserves the stored Markdown and stays out of exports', () => {
     const document = fixture('design_deliverable')
     const gap = document.blocks[0].segments[1] as ResumeGapSegment
     gap.candidates = ['需求文档', '页面原型', '交互流程'].map(text => ({text, kind: 'category_example'}))
-    const result = migrateLegacyCompletion(serializeDraft(refresh(document)))
+    const markdown = serializeDraft(refresh(document))
+    const result = migrateLegacyCompletion(markdown)
     expect(result.status).toBe('ready')
-    expect((result.document.blocks[0].segments[1] as ResumeGapSegment).candidates).toHaveLength(3)
+    expect(serializeDraft(result.document)).toBe(markdown)
     expect(prepareResumeExport(result.document)).toMatchObject({ok: true, markdown: '- 负责问卷与访谈，形成研究结论。'})
   })
 

@@ -38,7 +38,7 @@ function fixture() {
 test('server moves an existing inner comma across a short blank without changing facts or references', () => {
   const original: EntrySegment[] = [
     {kind: 'fact', text: '完成访谈，', evidenceIds: ['research']},
-    {kind: 'optional_gap_clause', detailId: 'finding', template: 'research_finding', candidates: []},
+    {kind: 'optional_gap_clause', detailId: 'finding', template: 'research_finding'},
     {kind: 'fact', text: '形成研究材料。', evidenceIds: ['deliverable']},
   ]
   const normalized = normalizeOptionalGapPunctuation(original)
@@ -55,8 +55,8 @@ test('adjacent independent blanks preserve every fill and omission combination t
   f.written.detailAssessments = [f.detail('role', 'role_detail'), f.detail('deliverable', 'design_deliverable')]
   f.written.paragraphs[0].segments = [
     {kind: 'fact', text: f.source.verbatimText, evidenceIds: [f.source.evidenceId]},
-    {kind: 'optional_gap_clause', detailId: 'role', template: 'role_detail', candidates: []},
-    {kind: 'optional_gap_clause', detailId: 'deliverable', template: 'design_deliverable', candidates: []},
+    {kind: 'optional_gap_clause', detailId: 'role', template: 'role_detail'},
+    {kind: 'optional_gap_clause', detailId: 'deliverable', template: 'design_deliverable'},
   ]
   const result = f.compile(), initial = result.completionDocument
   const gaps = collectGaps(initial)
@@ -86,7 +86,7 @@ test('detail failures retain precise cause and paragraph/segment location withou
   detail.answerEvidenceIds = [f.source.evidenceId]
   detail.targetTaskIds = ['foreign-task']
   const segments: EntrySegment[] = [{kind: 'fact', text: f.source.verbatimText.slice(0, -1), evidenceIds: [f.source.evidenceId]},
-    {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind, candidates: []},
+    {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind},
     {kind: 'fact', text: '。', evidenceIds: [f.source.evidenceId]}]
   const issues = inspectEntrySkeleton({coverage: f.written.coverage, requireDetails: true, detailAssessments: [detail],
     paragraphs: [{segments, text: projectFactSegments(segments), evidenceIds: segmentEvidenceIds(segments)}],
@@ -105,7 +105,7 @@ test('template-owned elements normalize without changing source judgments, answe
   f.written.detailAssessments = [detail]
   f.written.paragraphs[0].segments = [
     {kind: 'fact', text: f.source.verbatimText, evidenceIds: [f.source.evidenceId]},
-    {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind, candidates: []},
+    {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind},
   ]
   const before = structuredClone(f.output)
   const compiled = f.compile()
@@ -123,7 +123,7 @@ test('template-owned elements normalize without changing source judgments, answe
 
 test('ambiguous identifiers and conflicting gap templates are not mechanically reinterpreted', () => {
   const f = fixture(), detail = {...f.detail('shared', 'design_deliverable'), element: 'responsibility' as const}
-  const paragraphs = [{segments: [{kind: 'optional_gap_clause' as const, detailId: 'shared', template: 'method' as const, candidates: []}]}]
+  const paragraphs = [{segments: [{kind: 'optional_gap_clause' as const, detailId: 'shared', template: 'method' as const}]}]
   expect(normalizeDetailTemplateElements([detail], paragraphs)).toEqual([detail])
   expect(normalizeDetailTemplateElements([detail, detail], [])).toEqual([detail, detail])
 })
@@ -131,7 +131,7 @@ test('ambiguous identifiers and conflicting gap templates are not mechanically r
 test.each(['，', '；', '。', '！', ',', ';', '.', '!'])('punctuation transfer preserves numbers and attribution for %s', punctuation => {
   const original: EntrySegment[] = [
     {kind: 'fact', text: `参与团队访谈12人${punctuation}`, evidenceIds: ['action']},
-    {kind: 'optional_gap_clause', detailId: 'finding', template: 'research_finding', candidates: []},
+    {kind: 'optional_gap_clause', detailId: 'finding', template: 'research_finding'},
     {kind: 'fact', text: '形成方案原型，尚未上线。', evidenceIds: ['outcome']},
   ]
   const normalized = normalizeOptionalGapPunctuation(original)
@@ -146,7 +146,7 @@ test('an independently detectable fact failure is collected alongside a cloze fa
   f.written.detailAssessments = [detail]
   f.written.paragraphs[0].segments = [
     {kind: 'fact', text: `${f.source.verbatimText}负责`, evidenceIds: [f.source.evidenceId]},
-    {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind, candidates: []},
+    {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind},
     {kind: 'fact', text: '。', evidenceIds: [f.source.evidenceId]},
   ]
   f.written.paragraphs.push({role: 'detail', segments: [
@@ -166,7 +166,7 @@ test('a trusted entry set exposes skill duplication together with another entry 
   f.written.detailAssessments = [detail]
   f.written.paragraphs[0].segments = [
     {kind: 'fact', text: `${f.source.verbatimText}负责`, evidenceIds: [f.source.evidenceId]},
-    {kind: 'optional_gap_clause', detailId: detail.detailId, template: 'role_detail', candidates: []},
+    {kind: 'optional_gap_clause', detailId: detail.detailId, template: 'role_detail'},
     {kind: 'fact', text: '。', evidenceIds: [f.source.evidenceId]},
   ]
   const skillBrief: EntryBrief = {...structuredClone(f.brief), entryId: 'entry:duplicate-skill', section: 'skills', scopeId: null,
@@ -200,7 +200,7 @@ test('a missing cloze is corrected at its actual second-paragraph anchor without
   const corrected = structuredClone(f.output)
   corrected.entries.find(entry => entry.entryId === f.brief.entryId)!.paragraphs[1].segments = [
     {kind: 'fact', text: f.source.verbatimText.slice(0, -1), evidenceIds: [f.source.evidenceId]},
-    {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind, candidates: []},
+    {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind},
     {kind: 'fact', text: '。', evidenceIds: [f.source.evidenceId]},
   ]
   const result = await writeValidatedEntries({plan: f.entryPlan, write: async payload => {

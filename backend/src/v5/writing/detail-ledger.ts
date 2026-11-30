@@ -161,7 +161,7 @@ export function safeRecoveredEntry(entry: EntryBrief, rejected?: {written: Writt
       if (!paragraph?.segments) throw new SupportedWritingError(rejected.issues)
       const segments = [...paragraph.segments]
       const gap = {kind: 'optional_gap_clause' as const, template: 'research_finding' as const, detailId,
-        hint: '补一项影响方案判断的研究发现，体现目标岗位所需的用户研究与产品判断能力。', candidates: []}
+        hint: '补一项影响方案判断的研究发现，体现目标岗位所需的用户研究与产品判断能力。'}
       const last = segments.at(-1)
       if (last?.kind === 'fact' && /^[。；;！!？?]$/u.test(last.text.trim())) segments.splice(segments.length - 1, 0, gap)
       else segments.push(gap)
