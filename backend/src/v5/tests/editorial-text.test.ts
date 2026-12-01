@@ -77,3 +77,35 @@ test('internal fields, evidence grades and manual verification produce stable di
     .toEqual(['EDITORIAL_VERIFICATION', 'EDITORIAL_INTERNAL_FIELD', 'EDITORIAL_RATING'])
   expect(cleanEditorialFormatting(text)).toBe(text)
 })
+
+test.each([
+  '编程语言 Python | C | Java | SQL',
+  '编程语言：Python｜C｜Java｜SQL',
+  'C | C++ | Java | SQL',
+  'C｜Python',
+  '使用 Python | C | Java 开发。',
+  'Company A | Product Manager',
+  '业务线 A | 业务线 B | 业务线 C',
+])('ordinary pipe-separated content survives evidence selection and writing checks: %s', text => {
+  const {atom} = withSource(text)
+  atom.claimType = 'skill'
+  expect(hasEditorialSourceText(text)).toBe(false)
+  expect(buildWritingFact(atom)?.text).toBe(text)
+  expect(inspectSupportedWriting(text, [atom], 'skills[0]')).toEqual([])
+})
+
+test.each([
+  'A | 已核实',
+  'B｜只有本人自述',
+  'C丨研究阶段',
+  '参与规格梳理； C | 尚未推广',
+  '参与规格梳理。\n- C | 研究阶段',
+  '参与规格梳理（证据等级：C）',
+  '材料自述等级：C | Python | Java',
+])('actual editor ratings continue to block in source and generated text: %s', text => {
+  const {atom} = withSource(text)
+  atom.claimType = 'skill'
+  expect(hasEditorialSourceText(text)).toBe(true)
+  expect(buildWritingFact(atom)).toBeNull()
+  expect(inspectSupportedWriting(text, [atom], 'skills[0]').map(issue => issue.subcode)).toContain('EDITORIAL_RATING')
+})

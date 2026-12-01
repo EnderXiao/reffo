@@ -15,7 +15,7 @@ export function resumeStageFingerprint(stage: ResumeCachedStage, versions: Recor
     : stage === 'interview' ? ['P10','P10R'] : ['P04','P05','P05R','P06C','P07','P08','P09']
   return createCanonicalDigest({stage,contract: `resume-${stage}-artifact-v1`,provider,
     prompts: Object.fromEntries(components.map(id => [id, versions[id] ?? null])),
-    ...(stage === 'extraction' ? {} : {editorialPolicy: 'source-grounded-editorial-v1'}),
+    ...(stage === 'extraction' ? {} : {editorialPolicy: 'source-grounded-editorial-v2'}),
     ...(stage === 'matching' ? {variants: {P03: manifest.variants.P03_TARGETED,P03R: manifest.variants.P03R_TARGETED}} : {}),
     ...(stage === 'generation' ? {variant: manifest.variants.P06C_ENTRY, writerThinking: V5_THINKING_MODE} : {}),
     ...(stage === 'extraction' ? {chunkPlan: RESUME_EXTRACTION_CHUNK_PLAN_VERSION,structure: 'source-structure-v2',sourceIdentity: 'explicit-source-education-row-v3'} : {}),

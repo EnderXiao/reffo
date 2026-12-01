@@ -23,12 +23,16 @@ const EDITORIAL_RULES = [
   ['EDITORIAL_INSTRUCTION', /投递(?:版|前)|(?:不可|不得|不要)写成|不写商业收益|根据JD|适合用于|适合强调|(?:^|(?<=[。.!！?？；;（(【]))[ \t]*编辑(?:提示|备注)[：:]/giu],
   ['EDITORIAL_QUALIFICATION', /需(?:本人)?确认|待(?:本人)?确认/gu],
   ['EDITORIAL_VERIFICATION', /^\s*(?:PRD|材料|原文|研究事实).{0,8}(?:已交叉验证|已确认|已核验)|经本人确认|已交叉验证/giu],
-  ['EDITORIAL_RATING', /证据等级|材料自述等级|\b[ABC]\s*[|｜丨]|^\s*CASE BANK\b/giu],
+  ['EDITORIAL_RATING', /证据等级|材料自述等级|^\s*CASE BANK\b|(?:^|(?<=[。！？!?；;\n]))[ \t]*(?:(?:#{1,6}|[-*+•])[ \t]+)?(?<bareGrade>[ABC])[ \t]*[|｜丨]/giu],
   ['EDITORIAL_INTERNAL_FIELD', /source_supported|source_qualified/gu],
 ] as const
 
 export type EditorialRuleId = typeof EDITORIAL_RULES[number][0]
 export interface EditorialTextMatch { ruleId: EditorialRuleId; start: number; end: number }
+
+// A bare C at the start of a technical list is the language when the next
+// pipe-delimited item is also a recognizable technology.
+const LANGUAGE_LIST_ITEM = /^[ \t]*(?:C\+\+|C#|Objective-C|Python|Java(?:Script)?|TypeScript|JS|TS|SQL|Golang|Go|Rust|Ruby|PHP|Swift|Kotlin|Scala|Perl|Lua|Dart|MATLAB|Fortran|COBOL|R|Assembly|Bash|Shell|HTML|CSS)[ \t]*(?=[|｜丨，,。.!！?？；;\r\n]|$)/iu
 
 function normalizedClause(text: string) {
   return text.trim().replace(/^工作范围[：:]\s*/u, '').replace(/[\s“”‘’「」『』"']/gu, '')
@@ -68,6 +72,8 @@ export function inspectEditorialText(text: string, sourceTexts: readonly string[
   for (const [ruleId, pattern] of EDITORIAL_RULES) {
     for (const match of text.matchAll(pattern)) {
       const start = match.index!, token = match[0]
+      if (ruleId === 'EDITORIAL_RATING' && match.groups?.bareGrade?.toUpperCase() === 'C'
+        && LANGUAGE_LIST_ITEM.test(text.slice(start + token.length))) continue
       if (ruleId === 'EDITORIAL_QUALIFICATION') {
         const clause = surroundingClause(text, start)
         const candidate = normalizedClause(clause.text)

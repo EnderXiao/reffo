@@ -51,6 +51,34 @@ describe('practice-derived skills, not duplicated achievements', () => {
     expect(plan.coreEvidenceIdsBySlot[slot.slotId]).toEqual([input.business.evidenceId])
     expect(plan.skillThemes?.[slot.slotId]?.anchorEvidenceId).toBe(input.business.evidenceId)
   })
+  test.each([true, false])('compiles verified experience when the sole featured skill is inadmissible, targeting=%s', targeting => {
+    const f = fixture()
+    const skill = f.resume.evidenceAtoms.find(atom => atom.claimType === 'skill')!
+    skill.verbatimText = '证据等级：C | 待核验'
+    const input = {...f, targeting: targeting ? f.targeting : undefined}
+    const writingPlan = buildWritingPlan(input)
+    expect(writingPlan.facts.some(fact => fact.evidenceId === skill.evidenceId)).toBe(false)
+    expect(writingPlan.blueprint.slots.every(slot => slot.allowedEvidenceIds.length > 0)).toBe(true)
+    expect(writingPlan.blueprint.slots.some(slot => slot.kind === 'skill')).toBe(targeting)
+    const composition: P06CompositionOutput = {contractVersion: writingPlan.blueprint.contractVersion,
+      blocks: writingPlan.blueprint.slots.map(slot => ({
+        slotId: slot.slotId,
+        evidenceIds: slot.allowedEvidenceIds,
+        text: slot.kind === 'skill' ? '参与团队产品迭代与交付。'
+          : writingPlan.facts.find(fact => fact.evidenceId === slot.allowedEvidenceIds[0])!.text,
+      }))}
+    const compiled = compileWritingArtifact({...input, writingPlan, composition})
+    const checked = validateGeneratedResumeArtifact({...input, artifact: compiled.artifact,
+      gateMode: 'relaxed_release', textPolicy: 'supported_writing_v1', skillPolicy: writingPlan.skillPolicy})
+    expect(checked.issues.filter(issue => issue.severity === 'error')).toEqual([])
+    expect(checked.value?.markdown).toContain('参与团队产品迭代，交付3个功能。')
+    expect(checked.value?.markdown).not.toContain('待核验')
+  })
+  test('does not omit a required experience slot when its only evidence is inadmissible', () => {
+    const input = fixture()
+    input.business.verbatimText = '投递前需确认工作成果。'
+    expect(() => buildWritingPlan(input)).toThrow('WRITER_PLAN_UNFILLABLE')
+  })
   test.each(['result', 'other', 'education', 'excluded', 'sensitive_pii', 'unselected'] as const)('does not derive methods from %s', mutation => {
     const input = fixture(), atom = structuredClone(input.business)
     if (mutation === 'excluded') atom.status = 'excluded'

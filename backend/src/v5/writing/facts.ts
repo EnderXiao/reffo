@@ -29,6 +29,19 @@ export function writingDisplayText(value: string) {
     .trim()
 }
 
+// The delivery gate reserves URLs for verified identity links. A publication
+// still contributes its bibliographic text and keeps its original evidence ID.
+function publicationDisplayText(text: string) {
+  const withoutLinks = text
+    .replace(/\[([^\]\r\n]+)\]\(\s*<?https?:\/\/[^\s<>()]+>?\s*\)/giu, '$1')
+    .replace(/(?:<https?:\/\/[^\s<>]+>|[（(]\s*https?:\/\/[^\s<>()（）]+\s*[）)]|https?:\/\/[^\s<>()（）【】《》“”‘’，。；、！？]+?(?=发表于|发表在|刊载于|收录于|[\s<>()（）【】《》“”‘’，。；、！？]|$))/giu, '')
+  if (withoutLinks === text) return text
+  const display = withoutLinks
+    .replace(/(?:^|\s|[|｜，,；;])(?:链接|网址|URL|Link|DOI)[：:\s]*[。.!！]*$/iu, '')
+    .replace(/\s*[|｜]$/u, '').trim()
+  return /[\p{L}\p{N}]/u.test(display) ? display : ''
+}
+
 export function writingNumbers(text: string) {
   const protectedExpressions: string[] = []
   // 优先级与数量绑定；空格或冒号仅为排版，不能拆成两个独立数字。
@@ -82,7 +95,8 @@ export function buildWritingFact(atom: EvidenceAtom): WritingFact | null {
   if (atom.status === 'excluded' || atom.riskFlags.some(flag => (
     ['sensitive_pii', 'prompt_injection_like_text', 'conflicting'].includes(flag)
   ))) return null
-  const text = writingDisplayText(atom.verbatimText)
+  const displayText = writingDisplayText(atom.verbatimText)
+  const text = atom.claimType === 'publication' ? publicationDisplayText(displayText) : displayText
   // Unrecognized editorial mixtures are not silently stripped.
   if (!text || hasEditorialSourceText(text)) return null
   // Do not split commas: comparisons and their qualifiers often span both sides.
