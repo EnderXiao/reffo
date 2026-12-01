@@ -20,7 +20,6 @@ const fixture=`
   const owner='lease-test',dependency={resume:'source',jd:'target'},key=resumeStageCacheKey('matching',owner,dependency)
   const validate=value=>!!value&&typeof value==='object'&&value.ok===true
   const input={owner,stage:'matching',sourceDigest:'source',dependency,validate}
-  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 `
 
 describe('durable stage coordination',()=>{
@@ -68,12 +67,54 @@ describe('durable stage coordination',()=>{
   })
   test('heartbeats keep a long computation exclusive and its completion becomes a cache hit',()=>{
     expect(isolated(fixture+`
-      let calls=0,startCompute;const started=new Promise(resolve=>startCompute=resolve)
-      const repo=new ResumeStageCacheRepository({leaseMs:80,renewMs:15,coalesceMs:25,pollMs:5,requestMs:1000})
-      const first=repo.resolve({...input,compute:async()=>{calls++;startCompute();await pause(220);return {ok:true}}})
-      await started;await pause(115)
-      let busy=false;try{await repo.resolve({...input,compute:async()=>{calls++;return {ok:true}}})}catch(e){busy=e instanceof ResumeStageCacheBusyError}
-      assert.equal(busy,true);assert.equal(calls,1);assert.equal((await first).cacheStatus,'miss')
+      // Drive the heartbeat independently of CI timer scheduling. Keep the real
+      // SQLite lease and hold the first computation open until the contender finishes.
+      const RealDate = Date
+      let now = RealDate.now()
+      globalThis.Date = class extends RealDate {
+        constructor(...args) { super(...(args.length ? args : [now])) }
+        static now() { return now }
+      }
+      let heartbeat
+      const timer = {unref() {}}
+      globalThis.setInterval = (callback, delay) => {
+        assert.equal(delay, 15)
+        heartbeat = callback
+        return timer
+      }
+      globalThis.clearInterval = handle => {
+        if (handle !== timer) return
+        heartbeat = undefined
+      }
+
+      const db = ensureResumeStageCacheTables()
+      const readLease = () => db.query('SELECT lease_token, lease_expires_at FROM resume_stage_cache_locks WHERE cache_key=?').get(key)
+      const started = Promise.withResolvers()
+      const finish = Promise.withResolvers()
+      let calls = 0
+      const repo = new ResumeStageCacheRepository({leaseMs:80,renewMs:15,coalesceMs:0})
+      const first = repo.resolve({...input,compute:async()=>{
+        calls++
+        started.resolve()
+        return finish.promise
+      }})
+      await started.promise
+      const initial = readLease()
+      assert.equal(Date.parse(initial.lease_expires_at), now + 80)
+      now += 45
+      assert.equal(typeof heartbeat, 'function')
+      heartbeat()
+      const renewed = readLease()
+      assert.equal(renewed.lease_token, initial.lease_token)
+      assert.equal(Date.parse(renewed.lease_expires_at), now + 80)
+
+      now += 45
+      assert.ok(now > Date.parse(initial.lease_expires_at))
+      await assert.rejects(repo.resolve({...input,compute:async()=>{calls++;return {ok:true}}}), ResumeStageCacheBusyError)
+      assert.equal(calls, 1)
+      finish.resolve({ok:true})
+      assert.equal((await first).cacheStatus, 'miss')
+      assert.equal(heartbeat, undefined)
       const after=await repo.resolve({...input,compute:async()=>{calls++;return {ok:true}}})
       assert.equal(after.cacheStatus,'hit');assert.equal(calls,1)
       console.log(JSON.stringify({renewedBeyondInitialLease:true,oneCompute:true,readyHit:true}))
