@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { EvidenceAtom, ValidationIssue } from '@/v5/types'
-import { hasEditorialSourceText, sourceBusinessDisplayText } from '@/v5/composition/source-display'
+import { cleanEditorialFormatting, hasEditorialSourceText, inspectEditorialText, sourceBusinessDisplayText } from '@/v5/composition/source-display'
 import { areCanonicalAdjacentSourceAtoms } from '@/v5/composition/source-continuation'
 
 export const WRITING_FACT_VIEW_VERSION = 'writing-fact-view-v3' as const
@@ -23,7 +23,7 @@ export interface WritingFact {
 
 /** A narrow presentation projection, never a replacement for immutable source evidence. */
 export function writingDisplayText(value: string) {
-  return sourceBusinessDisplayText(value)
+  return cleanEditorialFormatting(sourceBusinessDisplayText(value))
     .replace(/经本人确认(?=已获批准|已批准|获批)/gu, '')
     .replace(/(^|[，,；;。]\s*)(?:结果\/边界\s*)?个人(?:简历|材料)(?:记录|自述)\s*[:：]?\s*/gu, '$1')
     .trim()
@@ -84,7 +84,7 @@ export function buildWritingFact(atom: EvidenceAtom): WritingFact | null {
   ))) return null
   const text = writingDisplayText(atom.verbatimText)
   // Unrecognized editorial mixtures are not silently stripped.
-  if (!text || hasEditorialSourceText(text) || /经本人确认|已交叉验证/u.test(text)) return null
+  if (!text || hasEditorialSourceText(text)) return null
   // Do not split commas: comparisons and their qualifiers often span both sides.
   const focusText = text.split(/[；;。!?！？]/u).find(part => part.trim())?.trim() ?? text
   return {
@@ -170,8 +170,9 @@ export function inspectSupportedWriting(text: string, atoms: EvidenceAtom[], pat
     && !/(?:从未|未曾|并未|没有|未)(?:负责|参与|使用|主导)/u.test(text)) {
     report('WRITER_NEGATION_LOST', '正文丢失源文明确的职责或使用经历否定。')
   }
-  if (hasEditorialSourceText(text) || /经本人确认|已交叉验证|source_supported|source_qualified|\b[ABC]\s*[|｜丨]/u.test(text)) {
-    report('WRITER_EDITORIAL_LEAK', '投递正文包含核验、资料等级或编辑说明。')
+  for (const match of inspectEditorialText(text, sources)) {
+    issues.push({...writingIssue('WRITER_EDITORIAL_LEAK', path, ids, '投递正文包含核验、资料等级或编辑说明。'),
+      subcode: match.ruleId})
   }
   if (/(?:精通|专家级|expert in|mastery of)/iu.test(text)
     && !sources.some(source => /(?:精通|专家级|expert in|mastery of)/iu.test(source))) {

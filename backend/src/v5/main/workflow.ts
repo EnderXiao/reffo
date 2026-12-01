@@ -1243,6 +1243,8 @@ export class V5ResumeOptimizationWorkflow {
                     }
                     if (entryPlan) {
                       const corrected = await writeValidatedEntries({ plan: entryPlan, write, recoverEntry: safeRecoveredEntry,
+                        canCorrect: () => remaining() > 0
+                          && performance.now() < (stepContext.deadlineMonotonicMs ?? Infinity),
                         onDecision: decision => entryCorrections.push(decision),
                         validate: output => {
                           const compiled = compileEntryWriting({ output, entryPlan, resume: resumeEvidenceBundle, policy: generationPolicy, documentId: `completion:${runContext.runId}` })
@@ -1250,11 +1252,24 @@ export class V5ResumeOptimizationWorkflow {
                             plan: compiled.renderingPlan, policy: generationPolicy, gateMode: 'relaxed_release',
                             textPolicy: 'supported_writing_v1', skillPolicy: writingPlan.skillPolicy,
                             entryParagraphPaths: compiled.entryParagraphPaths })
-                          if (!validation.passed) throw new SupportedWritingError(validation.issues)
+                          if (!validation.passed) throw new SupportedWritingError(
+                            compiled.locateFinalWritingIssues(validation.issues))
                           assertEntryDeliveryProjection(compiled.artifact, validation.value)
                           return { ...compiled, validation }
                         },
                       })
+                      for (const recovery of corrected.result.fixedEditorialRecoveries) {
+                        entryCorrections.push({attempt: 0, entryId: null, locationKind: 'fixed',
+                          reason: 'fixed_block_cleanup', detectedAt: 'compiler', disposition: 'local_recovery',
+                          outcome: 'validated', issueCodes: ['WRITER_EDITORIAL_LEAK'], issueSubcodes: recovery.ruleIds})
+                      }
+                      const editorialDecisions = entryCorrections.filter(decision => decision.issueCodes.includes('WRITER_EDITORIAL_LEAK'))
+                      if (editorialDecisions.length) await this.eventBus.publish(createHarnessEvent({
+                        type: 'writing.validation.observed', runId: runContext.runId, requestId: runContext.requestId,
+                        stepRunId: stepContext.stepRunId, attemptId: stepContext.attemptId,
+                        payload: {version: 'writing-recovery-v1', code: 'WRITER_EDITORIAL_LEAK', passed: true,
+                          decisions: editorialDecisions},
+                      }))
                       recoveredEntryIds = corrected.recoveredEntryIds ?? []
                       return { ...corrected.result, repairAttempts: corrected.repairAttempts }
                     }

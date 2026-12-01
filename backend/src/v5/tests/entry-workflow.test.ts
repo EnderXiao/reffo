@@ -11,13 +11,15 @@ import { validateGeneratedResumeArtifact } from '@/v5/validators'
 import { PRACTICE_SKILL_POLICY } from '@/v5/writing/skills'
 import { createHarnessEventBus } from '@/harness/event-bus'
 import type { HarnessEvent } from '@/harness/events'
+import { type EntryCorrectionPayload } from '@/v5/writing/entry-correction'
 
 type Payload = Partial<ReturnType<typeof entryWritingPayload>> & {
+  correction?: EntryCorrectionPayload['correction']
   targets: JobTarget[]
   resumeContext: { facts: Array<{ evidenceId: string; claimType: string }> }
 }
 
-test.each(['valid', 'corrected_number', 'uncorrected_number', 'empty_note', 'receipt_note', 'nonempty_note', 'unknown_field', 'truncated', 'foreign_reference', 'empty_body', 'missing_entry', 'duplicate_entry', 'unknown_entry'] as const)('entry workflow %s validates output with bounded fact correction', async variant => {
+test.each(['valid', 'corrected_number', 'uncorrected_number', 'editorial_cleanup', 'editorial_rewrite', 'editorial_stalled', 'empty_note', 'receipt_note', 'nonempty_note', 'unknown_field', 'truncated', 'foreign_reference', 'empty_body', 'missing_entry', 'duplicate_entry', 'unknown_entry'] as const)('entry workflow %s validates output with bounded fact correction', async variant => {
   const versions: string[] = [], events: EntryStreamEvent[] = []
   const eventBus = createHarnessEventBus(), diagnostics: HarnessEvent[] = []
   const validations: HarnessEvent[] = []
@@ -40,8 +42,9 @@ test.each(['valid', 'corrected_number', 'uncorrected_number', 'empty_note', 'rec
         unprovenAspects: [{text: '目标业务环境', reason: '尚未提供相同业务环境的实践。'}],
         roleBoundary: '团队参与。', supportRelation: 'domain_transfer',
       })), narratives: [], questions: [] }
-    } else if (version === '5.7.0-p06c-entry-routed-v6-r11') {
-      if (versions.filter(v => v.includes('-p06c-')).length === 1) expect(input.onContentDelta).toBeFunction()
+    } else if (version === '5.7.0-p06c-entry-routed-v6-r12') {
+      const writerCall = versions.filter(v => v.includes('-p06c-')).length
+      if (writerCall === 1) expect(input.onContentDelta).toBeFunction()
       expect(input.maxOutputTokens).toBe(7200)
       expect(input.maxProviderAttempts).toBe(1)
       expect(input.maxProviderModels).toBe(1)
@@ -59,8 +62,20 @@ test.each(['valid', 'corrected_number', 'uncorrected_number', 'empty_note', 'rec
             { role: 'outcome', text: '团队交付3个功能。', evidenceIds: [fact.evidenceId] }]
           : [{ role: 'detail', text: fact.text, evidenceIds: [fact.evidenceId] }]
         if (variant === 'foreign_reference') paragraphs[0].evidenceIds = ['foreign-project']
+        if (entry.section === 'experience') {
+          if (variant === 'editorial_cleanup') paragraphs[1].text += '（投递前请核实表述）'
+          if (variant === 'editorial_stalled' || (variant === 'editorial_rewrite' && writerCall === 1)) {
+            paragraphs[1].text = '根据JD应强调团队交付3个功能。'
+          }
+          if (variant === 'editorial_rewrite' && writerCall === 2) paragraphs[0].text = '参与团队工作。'
+        }
         return { entryId: entry.entryId, paragraphs }
       })
+      if (variant.startsWith('editorial_') && writerCall > 1) {
+        expect(payload.correction?.issues).toEqual(expect.arrayContaining([expect.objectContaining({
+          code: 'WRITER_EDITORIAL_LEAK', paragraphIndices: [1], preserveParagraphIndices: [0],
+        })]))
+      }
       if ((variant === 'corrected_number' && versions.filter(v => v.includes('-p06c-')).length === 1) || variant === 'uncorrected_number') {
         entries[0].paragraphs[0].text += '新增999个用户。'
       }
@@ -86,13 +101,22 @@ test.each(['valid', 'corrected_number', 'uncorrected_number', 'empty_note', 'rec
     artifactGenerationMode: 'writer_v1', jobTargetingPolicy: 'job-targeted-v1', entryWritingPolicy: ENTRY_WRITING_POLICY,
     onEntryStreamEvent: event => { events.push(event) } })
   const promise = workflow.run({ resumeMarkdown: FIXTURE_RESUME, jobDescription: FIXTURE_JD })
-  if (variant === 'valid' || variant === 'empty_note' || variant === 'receipt_note' || variant === 'corrected_number') {
+  if (variant === 'valid' || variant === 'empty_note' || variant === 'receipt_note' || variant === 'corrected_number'
+    || variant === 'editorial_cleanup' || variant === 'editorial_rewrite') {
     const result = await promise
     expect(result.state).toBe('succeeded')
     expect(result.usedSafeFallback).toBe(false)
     expect(result.artifact.markdown).toContain('参与团队产品迭代。')
     expect(result.artifact.markdown).toContain('团队交付3个功能。')
     expect(result.artifact.markdown).not.toContain('entry:')
+    if (variant === 'editorial_cleanup' || variant === 'editorial_rewrite') {
+      expect(result.artifact.markdown).not.toMatch(/根据JD|投递前|参与团队工作/u)
+      expect(result.decisionDiagnostics?.entryCorrections).toEqual(expect.arrayContaining([expect.objectContaining({
+        issueCodes: ['WRITER_EDITORIAL_LEAK'], locationKind: 'generated', paragraphIndices: [1],
+        disposition: variant === 'editorial_cleanup' ? 'local_recovery' : 'repair',
+      })]))
+      expect(JSON.stringify(result.decisionDiagnostics)).not.toMatch(/根据JD|投递前|参与团队产品/u)
+    }
     expect(result.entryWriting?.version).toBe(ENTRY_WRITING_POLICY)
     expect(result.decisionDiagnostics?.sourceSelection).toEqual(result.resumePlan.scopeSelectionDecisions ?? [])
     if (variant === 'corrected_number') {
@@ -112,7 +136,7 @@ test.each(['valid', 'corrected_number', 'uncorrected_number', 'empty_note', 'rec
       entryParagraphPaths: new Set(result.entryWriting!.paragraphPaths) })
     expect(replay.passed).toBe(true)
     expect(replay.value!.markdown).toBe(result.artifact.markdown)
-    if (variant !== 'corrected_number') expect(events.some(event => event.type === 'entry.preview')).toBe(true)
+    if (variant !== 'corrected_number' && variant !== 'editorial_rewrite') expect(events.some(event => event.type === 'entry.preview')).toBe(true)
     expect(events.at(-1)?.type).toBe('writer.completed')
     const audit = validations.at(-1)?.payload
     expect(audit).toMatchObject({ normalizationApplied: variant === 'empty_note' || variant === 'receipt_note' })
@@ -138,6 +162,12 @@ test.each(['valid', 'corrected_number', 'uncorrected_number', 'empty_note', 'rec
         recoveredEntryIds: [], decisions: expect.arrayContaining([expect.objectContaining({disposition: 'blocked'})]),
       },
     })
+    if (variant === 'editorial_stalled') await expect(promise).rejects.toMatchObject({
+      code: 'V5_SUPPORTED_WRITING_BLOCKED', writingRecovery: {
+        finalIssueCodes: ['WRITER_EDITORIAL_LEAK'],
+        decisions: expect.arrayContaining([expect.objectContaining({disposition: 'blocked', reason: 'no_progress'})]),
+      },
+    })
     expect(events.at(-1)?.type).toBe('writer.failed')
     expect(events.some(event => event.type === 'writer.completed')).toBe(false)
     if (variant === 'foreign_reference') expect(events.some(event => event.type === 'entry.preview')).toBe(false)
@@ -145,7 +175,7 @@ test.each(['valid', 'corrected_number', 'uncorrected_number', 'empty_note', 'rec
   // Stage runner 既有的长度续写最多两次；空正文按 stop+invalid JSON 触发一次 transport JSON 修复。
   const writerCalls = variant === 'truncated' || variant === 'uncorrected_number'
     ? 3
-    : variant === 'corrected_number' || variant === 'empty_body'
+    : variant === 'corrected_number' || variant === 'empty_body' || variant === 'editorial_rewrite' || variant === 'editorial_stalled'
       ? 2
       : 1
   expect(versions).toHaveLength(3 + writerCalls)
@@ -160,12 +190,17 @@ test.each(['valid', 'corrected_number', 'uncorrected_number', 'empty_note', 'rec
         duplicateIds: variant === 'duplicate_entry' ? [expect.any(String)] : [] }})
     expect(JSON.stringify(diagnostics)).not.toContain('私人姓名和联系方式')
     expect(JSON.stringify(diagnostics)).not.toContain('产品迭代')
+  } else if (variant === 'editorial_cleanup' || variant === 'editorial_rewrite') {
+    expect(diagnostics).toHaveLength(1)
+    expect(diagnostics[0].payload).toMatchObject({passed: true, code: 'WRITER_EDITORIAL_LEAK'})
   } else expect(diagnostics).toHaveLength(0)
 })
 
-test.each([true, false])('entry preview defers optional clauses until final compilation: gap=%s', async hasGap => {
+test.each(['plain', 'gap', 'gap_with_editorial_repair'] as const)('entry preview defers optional clauses until final compilation: %s', async variant => {
+  const hasGap = variant !== 'plain'
   const events: EntryStreamEvent[] = []
   let gapEntryId = ''
+  let writerCalls = 0
   const provider: LlmProvider = { complete: async input => {
     const version = input.promptVersion!
     const source = input.messages.find(message => message.role === 'user')!.content
@@ -184,6 +219,7 @@ test.each([true, false])('entry preview defers optional clauses until final comp
         roleBoundary: '团队参与。', supportRelation: 'domain_transfer',
       })), narratives: [], questions: [] }
     } else if (version.includes('-p06c-')) {
+      writerCalls++
       const business = payload.entries!.find(entry => entry.section === 'experience')!
       gapEntryId = business.entryId
       value = {contractVersion: ENTRY_WRITING_POLICY, entries: payload.entries!.map(entry => {
@@ -199,8 +235,11 @@ test.each([true, false])('entry preview defers optional clauses until final comp
           coverage: wire.coverage.map(item => item.element === 'problem'
             ? {...item, status: 'missing', evidenceIds: [], answer: '来源未提供明确业务问题。', resultKind: 'not_applicable'} : item),
           paragraphs: wire.paragraphs.map((paragraph, index) => index ? paragraph : {...paragraph, segments: [
-            {kind: 'fact', text: '参与团队产品迭代', evidenceIds: [fact.evidenceId]},
-            {kind: 'optional_gap_clause', detailId: 'actual-problem', template: 'problem', hint: '补充实际解决的问题，说明产品判断如何支持岗位要求的迭代工作。'},
+            {kind: 'fact', text: variant === 'gap_with_editorial_repair' && writerCalls === 1
+              ? '根据JD应强调参与团队产品迭代' : '参与团队产品迭代', evidenceIds: [fact.evidenceId]},
+            {kind: 'optional_gap_clause', detailId: 'actual-problem', template: 'problem', hint: writerCalls === 1
+              ? '补充实际解决的问题，说明产品判断如何支持岗位要求的迭代工作。'
+              : '改写了原本待补提示。'},
             {kind: 'fact', text: '。', evidenceIds: [fact.evidenceId]},
           ]}),
         }
@@ -223,5 +262,12 @@ test.each([true, false])('entry preview defers optional clauses until final comp
   if (previews[0].type !== 'entry.preview') throw new Error('EXPECTED_ENTRY_PREVIEW')
   expect(previews[0].paragraphs.some(paragraph => paragraph.includes('【待完善：'))).toBe(hasGap)
   for (const paragraph of previews[0].paragraphs) expect(result.deliveryMarkdown).toContain(paragraph)
+  if (variant === 'gap_with_editorial_repair') {
+    expect(writerCalls).toBe(2)
+    expect(result.deliveryMarkdown).toContain('【待完善：')
+    expect(JSON.stringify(result.completionDocument)).toContain('补充实际解决的问题')
+    expect(JSON.stringify(result.completionDocument)).not.toContain('改写了原本待补提示')
+    expect(result.artifact.markdown).not.toContain('根据JD')
+  } else expect(writerCalls).toBe(1)
   expect(events.at(-1)?.type).toBe('writer.completed')
 })

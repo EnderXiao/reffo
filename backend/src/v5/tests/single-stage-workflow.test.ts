@@ -26,7 +26,7 @@ test('V5 single stages reuse validated checkpoints without repeating model stage
 
   const result = await createWorkflow().generateResume(matching)
   expect(versions).toHaveLength(4)
-  expect(versions[3]).toBe('5.7.0-p06c-entry-routed-v6-r11')
+  expect(versions[3]).toBe('5.7.0-p06c-entry-routed-v6-r12')
   expect(result.state).toBe('succeeded')
   expect(toLegacyMvpProcessResponse(result).step3_optimized_resume).toContain('参与团队产品迭代')
   expect(result.matchScore).toEqual(matching.matchScore)

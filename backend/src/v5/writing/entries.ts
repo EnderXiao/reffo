@@ -2,7 +2,7 @@ import { z } from 'zod'
 import {buildDetailSeeds, inspectDetailLedger, stableDetailIds, type DetailSeed} from './detail-ledger'
 import type {ActionReceipt, OptimizationAction} from '@/shared/resume-actions'
 import type { CompositionBlueprintSlot, CompositionSectionKey } from '@/v5/composition/contract'
-import type { EvidenceAtom, GenerationPolicy, ResumeEvidenceBundle, V5ResumePlan, ValidationIssue } from '@/v5/types'
+import type { EvidenceAtom, GenerationPolicy, ResumeEvidenceBundle, V5ResumePlan, ValidationIssue, WritingIssueOrigin } from '@/v5/types'
 import type { WritingPlan } from '@/v5/writing/plan'
 import { writingPayload } from '@/v5/writing/plan'
 import {
@@ -16,7 +16,8 @@ import {
   type WritingFact,
 } from '@/v5/writing/facts'
 import { compileWritingArtifact, SupportedWritingError } from '@/v5/writing/compiler'
-import { hasIncompleteMetricValue } from '@/v5/composition/source-display'
+import {locateWritingIssue} from './issue-origin'
+import { cleanEditorialFormatting, hasIncompleteMetricValue, inspectEditorialText } from '@/v5/composition/source-display'
 import { hasCanonicalSourceLineSeparator } from '@/v5/composition/source-continuation'
 import { targetingEvidenceScores } from '@/v5/targeting/fit'
 import { EntrySetValidationError, inspectEntrySet } from './entry-set'
@@ -676,13 +677,15 @@ export function compileEntryWriting(input: {
       facts: entry.facts, identityEvidenceIds: entry.projectIdentity?.evidenceIds, hasProjectIdentity: ['project', 'research'].includes(entry.section) && Boolean(entry.projectIdentity?.text),
       atoms: input.resume.evidenceAtoms, scopeId: entry.scopeId, business: entry.slot.kind === 'business_bullet', outputPath: entry.slot.outputPath, entryId: entry.entryId})
     if (output.contractVersion === ENTRY_WRITING_POLICY) {
-      for (const paragraph of written.paragraphs.filter(paragraph => paragraph.evidenceIds.some(id => entry.informationRouting?.some(assertion => assertion.evidenceId === id)))) {
+      for (const [paragraphIndex, paragraph] of written.paragraphs.entries()) {
+        if (!paragraph.evidenceIds.some(id => entry.informationRouting?.some(assertion => assertion.evidenceId === id))) continue
         const routedAtoms = paragraph.evidenceIds.flatMap(evidenceId => {
           const fact = entry.facts.find(fact => fact.evidenceId === evidenceId)
           const atom = input.resume.evidenceAtoms.find(atom => atom.evidenceId === evidenceId)
           return atom && fact ? [{...atom, verbatimText: fact.text}] : []
         })
-        issues.push(...inspectSupportedWriting(paragraph.text, routedAtoms, entry.slot.outputPath, true))
+        issues.push(...inspectSupportedWriting(paragraph.text, routedAtoms, entry.slot.outputPath, true)
+          .map(issue => ({...issue, paragraphIndex})))
       }
       issues.push(...inspectDetailLedger({entry, written}))
       written.actionReceipts = (written.actionReceipts ?? []).filter(receipt => {
@@ -700,7 +703,9 @@ export function compileEntryWriting(input: {
         return false
       })
     }
-    skeletonIssues.push(...issues)
+    skeletonIssues.push(...issues.map(issue => ({...issue, writingValidationStage: 'entry' as const, writingOrigin: {kind: 'model' as const,
+      entryId: entry.entryId, slotId: entry.slot.slotId,
+      paragraphIndices: issue.paragraphIndex === undefined ? [] : [issue.paragraphIndex]}})))
   }
   // The schema and entry set are trusted at this point. Collect independent
   // paragraph/skill failures together before invoking the fact compiler, so an
@@ -717,6 +722,28 @@ export function compileEntryWriting(input: {
   writingPlan.editorial = undefined
   const blocks: Array<{ slotId: string; evidenceIds: string[]; text: string }> = []
   const sourceParagraphIndicesByPath = new Map<string, readonly number[]>()
+  const writingOrigins = new Map<string, WritingIssueOrigin>()
+  const evidenceTexts = new Map(input.resume.evidenceAtoms.map(atom => [atom.evidenceId, atom.verbatimText]))
+  const locateIssues = (issues: ValidationIssue[], stage: NonNullable<ValidationIssue['writingValidationStage']>) =>
+    issues.map(issue => locateWritingIssue(issue, stage, writingOrigins, byId, evidenceTexts))
+  const registerOrigin = (key: string, origin: WritingIssueOrigin) => {
+    const previous = writingOrigins.get(key)
+    // Only explicit, unique renderer ownership may target a correction.
+    writingOrigins.set(key, previous && previous !== origin ? {kind: 'ambiguous'} : origin)
+  }
+  const fixedEditorialRecoveries: Array<{ruleIds: string[]}> = []
+  for (const slot of fixedSlots) {
+    const origin = {kind: 'fixed' as const, slotId: slot.slotId}
+    registerOrigin(slot.slotId, origin)
+    registerOrigin(slot.outputPath, origin)
+  }
+  for (const block of writingPlan.fixedBlocks ?? []) {
+    const cleaned = cleanEditorialFormatting(block.text)
+    if (!cleaned || cleaned === block.text) continue
+    const ruleIds = [...new Set(inspectEditorialText(block.text).map(match => match.ruleId))]
+    block.text = cleaned
+    fixedEditorialRecoveries.push({ruleIds})
+  }
   const entryParagraphReferences: EntryParagraphReference[] = []
   const finalParagraphs = new Map<string, WrittenEntry['paragraphs'][number] & {sourceParagraphIndices: number[]}>()
   const entryIdsByPath = new Map<string, string>()
@@ -773,6 +800,7 @@ export function compileEntryWriting(input: {
     .flatMap(block => (block.text.match(/[^；;。]+[；;。]?/gu) ?? []).map(clause => clause.replace(/[；;。]\s*$/u, '').trim())))
   for (const entry of entries) {
     const written = byId.get(entry.entryId)!
+    registerOrigin(entry.entryId, {kind: 'model', entryId: entry.entryId, slotId: entry.slot.slotId, paragraphIndices: []})
     // Ancillary layout is server-owned. Preserve every sentence and reference
     // when a model splits a single summary/skill/education slot into paragraphs.
     let paragraphs = entry.slot.kind !== 'business_bullet' && written.paragraphs.length > 1
@@ -850,6 +878,9 @@ export function compileEntryWriting(input: {
     for (const [index, paragraph] of paragraphs.entries()) {
       const slotId = `${entry.entryId}:p${index}`
       const path = entry.slot.kind === 'business_bullet' ? `${entry.section}.${entry.scopeId}.bullets[${index}]` : entry.slot.outputPath
+      const origin = {kind: 'model' as const, entryId: entry.entryId, slotId, paragraphIndices: paragraph.sourceParagraphIndices}
+      registerOrigin(path, origin)
+      registerOrigin(slotId, origin)
       sourceParagraphIndicesByPath.set(path, paragraph.sourceParagraphIndices)
       sourceParagraphIndicesByPath.set(slotId, paragraph.sourceParagraphIndices)
       writingPlan.blueprint.slots.push({ ...entry.slot, slotId, outputPath: path, order: order++, allowedEvidenceIds: allowed })
@@ -893,12 +924,12 @@ export function compileEntryWriting(input: {
     })
     // Whole-entry layout repair must not inherit a single rendered paragraph's
     // source indices or lock every unchanged index in the correction protocol.
-    if (layoutIssues.length) throw new SupportedWritingError([...entryIssues, ...layoutIssues], sourceParagraphIndicesByPath)
+    if (layoutIssues.length) throw new SupportedWritingError(locateIssues([...entryIssues, ...layoutIssues], 'entry'), sourceParagraphIndicesByPath)
   }
   // A dependent-only paragraph has no admitted fact projection yet. Keep its
   // precise skeleton failure instead of adding a broad composition-schema error.
   if (entryIssues.length && blocks.some(block => !block.text.trim() || !block.evidenceIds.length)) {
-    throw new SupportedWritingError(entryIssues, sourceParagraphIndicesByPath)
+    throw new SupportedWritingError(locateIssues(entryIssues, 'entry'), sourceParagraphIndicesByPath)
   }
   const compileBlocks = (compositionBlocks: typeof blocks) => {
     try {
@@ -908,11 +939,12 @@ export function compileEntryWriting(input: {
         resume: input.resume,
         plan,
         policy: input.policy,
+        writingOrigins,
       })
     } catch (error) {
       if (!(error instanceof SupportedWritingError)) throw error
       // 渲染段落可由多段草稿合并；纠正始终定位 rejectedEntries 中的原始段落。
-      throw new SupportedWritingError([...entryIssues, ...error.issues], sourceParagraphIndicesByPath)
+      throw new SupportedWritingError([...locateIssues(entryIssues, 'entry'), ...locateIssues(error.issues, 'compiler')], sourceParagraphIndicesByPath)
     }
   }
   let result
@@ -950,7 +982,7 @@ export function compileEntryWriting(input: {
     if (!collaboratorNormalizations.length) throw error
     result = compileBlocks(normalizedBlocks)
   }
-  if (entryIssues.length) throw new SupportedWritingError(entryIssues, sourceParagraphIndicesByPath)
+  if (entryIssues.length) throw new SupportedWritingError(locateIssues(entryIssues, 'entry'), sourceParagraphIndicesByPath)
   const entryParagraphPaths = new Set(writingPlan.blueprint.slots.filter(s => s.kind === 'business_bullet').map(s => s.outputPath))
   // Normative rewrites above change fact segments first. Check optional clause
   // boundaries again before building either public text or its preview.
@@ -978,7 +1010,7 @@ export function compileEntryWriting(input: {
         ? paragraph.sourceParagraphIndices[0] : undefined}
     }))
   }
-  if (normalizedSkeletonIssues.length) throw new SupportedWritingError(normalizedSkeletonIssues, sourceParagraphIndicesByPath)
+  if (normalizedSkeletonIssues.length) throw new SupportedWritingError(locateIssues(normalizedSkeletonIssues, 'entry'), sourceParagraphIndicesByPath)
   const enabledGaps = new Map<string, Set<number>>()
   const priority = {core: 0, supporting: 1, optional: 2, unclear: 3}
   const candidates = [...finalParagraphs].flatMap(([path, paragraph]) => (paragraph.segments ?? []).flatMap((segment, index): GapSelectionCandidate[] => {
@@ -1026,7 +1058,13 @@ export function compileEntryWriting(input: {
     deliveryParagraphs.set(entryId, [...(deliveryParagraphs.get(entryId) ?? []), text])
     if (completionDocument.blocks[index].segments.some(segment => segment.kind !== 'text')) gapOutputPaths.add(block.outputPath)
   }
+  for (const claim of result.artifact.claims) {
+    const origin = writingOrigins.get(claim.outputPath)
+    if (origin) registerOrigin(claim.claimId, origin)
+  }
   return {
+    writingOrigins, sourceParagraphIndicesByPath, fixedEditorialRecoveries,
+    locateFinalWritingIssues: (issues: ValidationIssue[]) => locateIssues(issues, 'final_validation'),
     ...result, deliveryMarkdown, completionDocument, preparationTopics: routeSourceInformation({atoms: input.resume.evidenceAtoms, actions: entries.flatMap(entry => entry.editorialActions ?? [])}).preparationTopics,
     actionReceipts: entries.flatMap(entry => {
       const unitAliases = new Map<string, string>([...finalParagraphs].filter(([path]) => entryIdsByPath.get(path) === entry.entryId)

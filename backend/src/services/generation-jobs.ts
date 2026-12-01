@@ -7,7 +7,7 @@ import {summarizeGenerationJob, type GenerationJob} from '@/types/generation-job
 import type {ResultSessionProgressRecord, SaveResumeHistoryInput} from '@/types'
 import type {ResumeHistoryRepositoryContract} from '@/repositories/interfaces'
 import {publishGenerationJobUpdate} from '@/services/generation-job-events'
-import {assertGenerationJobVersion, currentGenerationStageFingerprints, hasGenerationStages, withoutGenerationFailure} from './generation-job-version'
+import {assertGenerationJobVersion, completedStageFingerprints, currentGenerationStageFingerprints, hasGenerationStages, withoutGenerationFailure} from './generation-job-version'
 import {generationJobFailure} from './generation-job-failure'
 import {isHistoryFullyDelivered} from './generation-job-delivery'
 import {hasLinkedCompletion, serializeDraft, validateCompletionDocument} from '@/shared/resume-completion'
@@ -176,7 +176,7 @@ export class GenerationJobWorker {
           await save({quota_charged: true})
         }
         await persistGenerationInputTrace(job, 'analysis', result.runId)
-        const payload = {...job.payload, analysis: result.data,
+        const payload = {...job.payload, analysis: result.data, stageFingerprints: completedStageFingerprints(job.payload, 'extraction'),
           traceRunIds: {...job.payload.traceRunIds, ...(result.runId ? {analysis: result.runId} : {})}}
         const history = jobHistory({...job, payload}, {
           analysis: 'done',
@@ -190,7 +190,7 @@ export class GenerationJobWorker {
         if (job.stage !== 'matching') await save({stage: 'matching'})
         const result = await this.adapter.match(job.payload.analysis!.structured_resume, job.payload.input.jd_text, job.user_id)
         await persistGenerationInputTrace(job, 'matching', result.runId)
-        const payload = {...job.payload, matching: result.data,
+        const payload = {...job.payload, matching: result.data, stageFingerprints: completedStageFingerprints(job.payload, 'matching'),
           traceRunIds: {...job.payload.traceRunIds, ...(result.runId ? {matching: result.runId} : {})}}
         const history = jobHistory({...job, payload}, {
           analysis: 'done',
@@ -204,7 +204,7 @@ export class GenerationJobWorker {
         if (job.stage !== 'optimized') await save({stage: 'optimized'})
         const result = await this.adapter.generate(job.payload.analysis!.structured_resume, job.payload.matching, job.user_id)
         await persistGenerationInputTrace(job, 'optimized', result.runId)
-        await save({stage: 'saving', payload: {...job.payload, optimized: result.data,
+        await save({stage: 'saving', payload: {...job.payload, optimized: result.data, stageFingerprints: completedStageFingerprints(job.payload, 'generation'),
           traceRunIds: {...job.payload.traceRunIds, ...(result.runId ? {optimized: result.runId} : {})}}})
       }
       if (job.stage !== 'saving') await save({stage: 'saving'})
@@ -221,7 +221,7 @@ export class GenerationJobWorker {
       recordGenerationLifecycle('resume_saved', {jobId: job.id, historyId: job.history_id!, durationMs: Date.now() - Date.parse(job.created_at)})
     } catch (error) {
       if (!lostLease && job.lease_token) {
-        const {message, failure} = generationJobFailure(error, job.stage)
+        const {message, failure} = generationJobFailure(error, job.stage, undefined, Boolean(job.payload.analysis && job.payload.matching))
         if (failure.runId) await persistGenerationInputTrace(job, job.stage, failure.runId)
         const failed = await this.repository.stop(job.user_id, job.id, {lease: job.lease_token,
           stage: job.stage, error: message, payload: {...job.payload, failure}})

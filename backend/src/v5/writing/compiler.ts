@@ -1,6 +1,6 @@
 import { p06CompositionOutputSchema, type P06CompositionOutput } from '@/v5/composition/contract'
 import { renderValidatedCompositionArtifact } from '@/v5/composition/compiler'
-import type { GenerationPolicy, ResumeEvidenceBundle, ValidationIssue, V5ResumePlan } from '@/v5/types'
+import type { GenerationPolicy, ResumeEvidenceBundle, ValidationIssue, V5ResumePlan, WritingIssueOrigin } from '@/v5/types'
 import { inspectSupportedWriting, writingIssue, writingNumbers } from '@/v5/writing/facts'
 import type { WritingPlan } from '@/v5/writing/plan'
 import { deriveWritingSourceExcerpts, sourceAtomsForWritingInspection } from '@/v5/writing/source-excerpts'
@@ -9,6 +9,7 @@ import { hasIncompleteMetricValue } from '@/v5/composition/source-display'
 import { deriveWritingContexts } from '@/v5/writing/context'
 import { isPracticeSkillEvidence, PRACTICE_SKILL_POLICY } from '@/v5/writing/skills'
 import { deriveEducationIdentity, inspectEducationIdentity } from '@/v5/writing/identity'
+import {resolveIssueOrigin} from './issue-origin'
 
 export const WRITING_COMPILER_VERSION = 'supported-writing-compiler-v6' as const
 
@@ -16,12 +17,15 @@ export const WRITING_QUALITY_CODES = new Set(['WRITER_CORE_RESULT_OMITTED', 'WRI
 
 export class SupportedWritingError extends Error {
   readonly code = 'SUPPORTED_WRITING_VALIDATION_FAILED' as const
+  readonly issues: ValidationIssue[]
   recoveryDiagnostics?: import('./recovery-diagnostics').WritingRecoveryDiagnostics
   constructor(
-    readonly issues: ValidationIssue[],
+    issues: ValidationIssue[],
     readonly sourceParagraphIndicesByPath: ReadonlyMap<string, readonly number[]> = new Map(),
+    writingOrigins?: ReadonlyMap<string, WritingIssueOrigin>,
   ) {
-    super('正文未通过受控写作校验；不发起模型互审或自动重写。')
+    super('正文未通过受控写作校验。')
+    this.issues = !writingOrigins ? issues : issues.map(issue => ({...issue, writingOrigin: resolveIssueOrigin(issue, writingOrigins)}))
     this.name = 'SupportedWritingError'
   }
 }
@@ -32,6 +36,7 @@ export function compileWritingArtifact(input: {
   resume: ResumeEvidenceBundle
   plan: V5ResumePlan
   policy: GenerationPolicy
+  writingOrigins?: ReadonlyMap<string, WritingIssueOrigin>
 }) {
   const parsed = p06CompositionOutputSchema.safeParse(input.composition)
   if (!parsed.success) throw new SupportedWritingError([
@@ -131,8 +136,10 @@ export function compileWritingArtifact(input: {
       report('WRITER_SCOPE_MISMATCH', '正文证据缺失、不可使用或与经历归属不一致。')
       continue
     }
-    issues.push(...inspectSupportedWriting(block.text, sourceAtomsForWritingInspection(sourceAtoms, excerpts), slot.outputPath,
-      Boolean(input.writingPlan.entryParagraphGroups)))
+    const supportedIssues = inspectSupportedWriting(block.text, sourceAtomsForWritingInspection(sourceAtoms, excerpts), slot.outputPath,
+      Boolean(input.writingPlan.entryParagraphGroups))
+    const origin = input.writingOrigins?.get(block.slotId)
+    issues.push(...supportedIssues.map(issue => origin ? {...issue, writingOrigin: origin} : issue))
     materialized.blocks.push({ ...block, evidenceIds: expandedIds })
   }
   for (const block of blocks) {

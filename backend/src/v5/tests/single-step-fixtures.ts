@@ -36,7 +36,7 @@ export function createSingleStepFixture(options: { inlineGap?: boolean } = {}) {
       })), narratives: [], questions: [] }
     } else if (version.includes('-p04-')) {
       value = {schemaVersion: '5.0.0', selectedProfileId: 'conservative', selectedPolicyId: 'conservative', confidence: 'low', basis: []}
-    } else if (version === '5.7.0-p06c-entry-routed-v6-r11') {
+    } else if (version === '5.7.0-p06c-entry-routed-v6-r12') {
       expect(input.onContentDelta).toBeFunction()
       expect(input.maxOutputTokens).toBe(7200)
       expect(input.maxProviderAttempts).toBe(1)

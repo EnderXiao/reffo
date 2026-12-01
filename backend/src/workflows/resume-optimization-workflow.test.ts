@@ -67,7 +67,7 @@ describe('ResumeOptimizationWorkflow v5-only entry', () => {
         extractionThinkingMode: 'disabled',
         interviewThinkingMode: 'disabled',
         reasoningEffort: null,
-        writerPromptVersion: '5.7.0-p06c-entry-routed-v6-r11',
+        writerPromptVersion: '5.7.0-p06c-entry-routed-v6-r12',
       })
     } finally {
       run.mockRestore()

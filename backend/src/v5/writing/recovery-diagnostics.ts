@@ -1,6 +1,21 @@
-import type {WorkflowDecisionDiagnostics} from '@/v5/types'
+const locations = ['generated', 'fixed', 'global', 'ambiguous'] as const
+const detectionStages = ['entry', 'compiler', 'final_validation'] as const
+const reasons = ['deterministic_cleanup', 'fixed_block_cleanup', 'fixed_block_unrecoverable', 'ambiguous_origin',
+  'missing_origin', 'no_progress', 'ineligible_issue', 'attempt_limit', 'deadline', 'no_supported_fact'] as const
 
-export type EntryCorrectionDecision = WorkflowDecisionDiagnostics['entryCorrections'][number]
+export interface EntryCorrectionDecision {
+  attempt: number
+  entryId: string | null
+  disposition: 'repair' | 'local_recovery' | 'blocked'
+  issueCodes: string[]
+  issueSubcodes?: string[]
+  paragraphIndices?: number[]
+  candidateDigest?: string
+  outcome?: 'applied' | 'unchanged' | 'validated' | 'blocked'
+  locationKind?: typeof locations[number]
+  detectedAt?: typeof detectionStages[number]
+  reason?: typeof reasons[number]
+}
 export interface WritingRecoveryDiagnostics {
   initialIssueCodes: string[]
   finalIssueCodes: string[]
@@ -29,6 +44,9 @@ export function sanitizeWritingRecoveryDiagnostics(value: unknown): WritingRecov
       ...(Array.isArray(row.issueSubcodes) ? {issueSubcodes: codes(row.issueSubcodes)} : {}),
       ...(Array.isArray(row.paragraphIndices) ? {paragraphIndices: [...new Set(row.paragraphIndices.filter(index))]} : {}),
       ...(typeof row.candidateDigest === 'string' && /^[a-f0-9]{64}$/u.test(row.candidateDigest) ? {candidateDigest: row.candidateDigest} : {}),
+      ...(locations.some(x => x === row.locationKind) ? {locationKind: row.locationKind as EntryCorrectionDecision['locationKind']} : {}),
+      ...(detectionStages.some(x => x === row.detectedAt) ? {detectedAt: row.detectedAt as EntryCorrectionDecision['detectedAt']} : {}),
+      ...(reasons.some(x => x === row.reason) ? {reason: row.reason as EntryCorrectionDecision['reason']} : {}),
       ...(['applied', 'unchanged', 'validated', 'blocked'].includes(String(row.outcome))
         ? {outcome: row.outcome as EntryCorrectionDecision['outcome']} : {}),
     })

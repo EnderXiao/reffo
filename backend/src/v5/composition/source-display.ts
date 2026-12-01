@@ -19,10 +19,99 @@ export function sourceBusinessDisplayText(value: string) {
     .trim()
 }
 
+const EDITORIAL_RULES = [
+  ['EDITORIAL_INSTRUCTION', /投递(?:版|前)|(?:不可|不得|不要)写成|不写商业收益|根据JD|适合用于|适合强调|(?:^|(?<=[。.!！?？；;（(【]))[ \t]*编辑(?:提示|备注)[：:]/giu],
+  ['EDITORIAL_QUALIFICATION', /需(?:本人)?确认|待(?:本人)?确认/gu],
+  ['EDITORIAL_VERIFICATION', /^\s*(?:PRD|材料|原文|研究事实).{0,8}(?:已交叉验证|已确认|已核验)|经本人确认|已交叉验证/giu],
+  ['EDITORIAL_RATING', /证据等级|材料自述等级|\b[ABC]\s*[|｜丨]|^\s*CASE BANK\b/giu],
+  ['EDITORIAL_INTERNAL_FIELD', /source_supported|source_qualified/gu],
+] as const
+
+export type EditorialRuleId = typeof EDITORIAL_RULES[number][0]
+export interface EditorialTextMatch { ruleId: EditorialRuleId; start: number; end: number }
+
+function normalizedClause(text: string) {
+  return text.trim().replace(/^工作范围[：:]\s*/u, '').replace(/[\s“”‘’「」『』"']/gu, '')
+}
+
+function isOperationalStatus(clause: string, offset: number, token: string) {
+  if (token !== '待确认' && token !== '需确认') return false
+  const before = normalizedClause(clause.slice(0, offset))
+  const after = normalizedClause(clause.slice(offset + token.length))
+  // Require an action on a named business object and an explicit status name.
+  // A qualified metric or a project waiting for approval is a different claim.
+  if (!/^状态/u.test(after) || !/(?:设计|梳理|定义|配置|开发|实现|搭建|维护|优化|新增)[\p{Script=Han}A-Za-z0-9]{2,28}$/u.test(before)) return false
+  if (/(?:收益|成果|实际效果|数值|数据|口径|阶段|上线情况)(?:的)?$/u.test(before)) return false
+  const quotedLabel = /[“‘「『"']\s*$/u.test(clause.slice(0, offset))
+    && /^\s*[”’」』"']/u.test(clause.slice(offset + token.length))
+  return quotedLabel || /(?:订单|工单|交易|审批|退款|申请|预约|任务|支付|配送|合同|账单|表单)(?:的)?$/u.test(before)
+}
+
+const clauseBoundary = /[，,；;。！？!?\n]/u
+function surroundingClause(text: string, start: number) {
+  const before = text.slice(0, start).split(clauseBoundary).at(-1) ?? ''
+  const after = text.slice(start).split(clauseBoundary, 1)[0]
+  return {text: before + after, offset: before.length}
+}
+
+/** Only for classifiers operating on the original source; never render this view. */
+export function sourceUncertaintyView(text: string) {
+  return text.replace(/待确认|需确认/gu, (token, start: number) => {
+    const clause = surroundingClause(text, start)
+    return isOperationalStatus(clause.text, clause.offset, token) ? ' '.repeat(token.length) : token
+  })
+}
+
+/** Locations are UTF-16 offsets in this attempt's candidate, never durable source excerpts. */
+export function inspectEditorialText(text: string, sourceTexts: readonly string[] = []): EditorialTextMatch[] {
+  const matches: EditorialTextMatch[] = []
+  for (const [ruleId, pattern] of EDITORIAL_RULES) {
+    for (const match of text.matchAll(pattern)) {
+      const start = match.index!, token = match[0]
+      if (ruleId === 'EDITORIAL_QUALIFICATION') {
+        const clause = surroundingClause(text, start)
+        const candidate = normalizedClause(clause.text)
+        if (isOperationalStatus(clause.text, clause.offset, token) && sourceTexts.some(source =>
+          source.split(clauseBoundary).some(part => normalizedClause(part) === candidate))) continue
+      }
+      matches.push({ruleId, start, end: start + token.length})
+    }
+  }
+  return matches.sort((left, right) => left.start - right.start)
+}
+
 export function hasEditorialSourceText(value: string) {
-  return /(?:投递(?:版|前)|需(?:本人)?确认|待(?:本人)?确认|(?:不可|不得|不要)写成|不写商业收益|根据JD|适合用于|适合强调|证据等级|材料自述等级)/iu.test(value)
-    || /^(?:[ABC]\s*[|｜丨]|CASE BANK\b)/iu.test(value.trim())
-    || /^(?:PRD|材料|原文|研究事实).{0,8}(?:已交叉验证|已确认|已核验)/iu.test(value.trim())
+  return inspectEditorialText(value, [value]).length > 0
+}
+
+/** Only an isolated, content-free formatting instruction may be removed locally. */
+export function cleanEditorialFormatting(text: string): string {
+  if (!/投递前|编辑(?:提示|备注)[：:]/u.test(text)) return text
+  const closers = new Map(Object.entries({'（': '）', '(': ')', '【': '】', '「': '」', '『': '』', '“': '”', '‘': '’', '"': '"', "'": "'"}))
+  const stack: string[] = []
+  const clauses: string[] = []
+  let start = 0
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]
+    if (stack.at(-1) === char) stack.pop()
+    else if (closers.has(char)) stack.push(closers.get(char)!)
+    else if (!stack.length && /[。.!！?？；;]/u.test(char)) {
+      clauses.push(text.slice(start, index + 1))
+      start = index + 1
+    }
+  }
+  if (stack.length) return text
+  clauses.push(text.slice(start))
+  const kept = clauses.filter(clause => {
+    const content = clause.replace(/[。.!！?？；;]\s*$/u, '').trim()
+    const wrapped = content.match(/^(?:（([^（）]+)）|\(([^()]+)\)|【([^【】]+)】)$/u)
+    const instruction = (wrapped?.[1] ?? wrapped?.[2] ?? wrapped?.[3] ?? content).trim()
+    return !/^(?:编辑(?:提示|备注)[：:]\s*(?:投递前)?|投递前)(?:请先|请)?(?:核对|核实|检查)(?:表述|措辞|排版|格式)[。！!]?$/u.test(instruction)
+  })
+  if (kept.length === clauses.length) return text
+  const cleaned = kept.join('')
+  if (!/[\p{L}\p{N}]/u.test(cleaned)) return text
+  return /[；;]\s*$/u.test(text) ? cleaned : cleaned.replace(/[；;]\s*$/u, '。')
 }
 
 export function isBusinessMetadata(atom: EvidenceAtom, resume: ResumeEvidenceBundle, hasSourceAnchoredAction = false) {

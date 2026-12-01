@@ -1,4 +1,5 @@
 import type { EvidenceAtom } from '@/v5/types'
+import { sourceUncertaintyView } from '@/v5/composition/source-display'
 
 export interface SourceUncertainty {
   uncertaintyId: string
@@ -71,13 +72,14 @@ export function sourceUncertainties(atoms: readonly EvidenceAtom[], scopeId: str
     if (atom.sourceScopeId !== scopeId || atom.status === 'excluded'
       || atom.riskFlags.some(flag => ['sensitive_pii', 'prompt_injection_like_text'].includes(flag))) return []
     const text = atom.verbatimText
-    const explicit = /待补证|待核实|待确认|尚待核对|口径.{0,8}(?:不明|未说明|未明确)|(?:标准|周期|范围|阶段|数据来源|取数方法).{0,8}(?:待补|待核|未明确|未说明)/u.test(text)
+    const uncertaintyText = sourceUncertaintyView(text)
+    const explicit = /待补证|待核实|待确认|尚待核对|口径.{0,8}(?:不明|未说明|未明确)|(?:标准|周期|范围|阶段|数据来源|取数方法).{0,8}(?:待补|待核|未明确|未说明)/u.test(uncertaintyText)
     const conflict = atom.riskFlags.includes('conflicting')
     if (!explicit && !conflict) return []
     const kinds: SourceUncertainty['detailKinds'] = []
     // Only the qualified clause defines missing fields; earlier recorded dates
     // and metrics must not turn into new gaps merely because they exist.
-    const qualified = text.split(/[。；;]/u).filter(part => /待补|待核|待确认|未说明|未明确|不明|冲突/u.test(part)).join('；')
+    const qualified = uncertaintyText.split(/[。；;]/u).filter(part => /待补|待核|待确认|未说明|未明确|不明|冲突/u.test(part)).join('；')
     if (/标准|定义|有效.{0,5}(?:口径|判定)/u.test(qualified)) kinds.push('metric_definition')
     if (/周期|统计时间|统计区间/u.test(qualified)) kinds.push('metric_period')
     if (/样本|统计对象|样本范围/u.test(qualified)) kinds.push('metric_population')

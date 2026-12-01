@@ -2435,7 +2435,7 @@ export function validateGeneratedResumeArtifact(input: {
     }
     if (input.textPolicy === 'supported_writing_v1' && !isIdentityClaim && !isTimelineOutputPath(claim.outputPath)) {
       issues.push(...inspectSupportedWriting(claim.outputText, sourceAtomsForWritingInspection(atoms, writingExcerpts), claim.outputPath,
-        Boolean(input.entryParagraphPaths)))
+        Boolean(input.entryParagraphPaths)).map(issue => ({...issue, claimId: claim.claimId})))
     }
     const weakestRank = Math.min(...atoms.map(atom => attributionRank(atom.attributionLevel)))
     if (attributionRank(claim.attributionLevel) > weakestRank || hasUnsafeStrongVerb(claim.outputText, atoms)) {

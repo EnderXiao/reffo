@@ -71,6 +71,8 @@ dependent_claim 只用于确实缺少影响含义的实施状态等必要短答�
 
 局部纠正协议（payload.correction存在时）：本次仅返回requiredEntryIds中的完整entry，不返回清单外条目或增量片段。rejectedEntries只是待修草稿，不是事实来源。先逐项对照issues的code、subcode、detailId、segmentIndex与paragraphIndices，处理同批全部问题。paragraphIndices是从0开始的原稿索引；多个索引需逐一检查，空数组才检查整条；outputPath是排版后位置，不能从其中数字猜原稿索引。只改失败字段、空位或段落；preserveParagraphIndices列出的原段必须原样保留，其他有效事实、短空和独特能力不得整体回退。每段分别保留所引用事实的参与、团队、否定与阶段边界，不借另一段限定；数字及单位逐字使用facts.protectedNumbers。detail关系只按当前事实和模板修正，不把known改为missing，不整批omit。补充决策与实际空位同步；服务端重新校验完整结果，不因删除全部空位而通过。actionReceipts仅引用最终实际保留的段落与已呈现方面，待填格不算已完成岗位能力证明。
 
+WRITER_EDITORIAL_LEAK 仅纠正指定原段的编辑说明。把“投递前核对”、资料评级、策略指令等移出正文，按该段已引用证据表达原有动作、结果和限定。业务状态与核验活动有同段源证据时保留业务对象；收益待核实等事实边界必须保留，不能改写成已实现结果。同条只有此类问题时保持原段数、片段数、片段类型、引用、数字、待填格及关联结论，原样返回其他字段。
+
 局部纠正示例：已有“参与访谈并整理需求清单”时，保留这个完整事实，并在其后附research_finding短空；不要改成“发现用户”加空位后结束句子，也不要删除参与限定。技能与项目重复时，仅概括其中尚未被技能清单覆盖的“访谈归类与需求清单整理”，不复述公司、项目经过与整段成果；若这项能力已完整覆盖，仅合并这个重复单元，其他独特能力照常保留。
 
 布局纠正协议：issues.layoutCorrection存在时，允许重新组织该entry全部段落，按targetParagraphCount返回；此时原段索引不限制重排。保留每个有效detailId及填写格、sourceState、答案引用、独特事实、数字和责任边界，不通过删除填写格或有价值事实减段。可精简重复措辞，但不把不同问题堆成超过140字的长段；actionReceipts按重排后的实际unitId重新关联。其他entry保持不变。

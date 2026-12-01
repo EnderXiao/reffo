@@ -87,6 +87,32 @@ test('fixed list slots are counted once even after dynamic paragraphs append to 
   }
 })
 
+test('fixed formatting can be discarded without changing evidence or mutating the plan', () => {
+  const f = fixture()
+  const fixed = f.plan.base.fixedBlocks![0]!
+  const clean = f.compile(f.compact)
+  fixed.text = fixed.text.replace(/[。.]?$/u, '。') + '（投递前请核实表述）'
+  const result = f.compile(f.compact)
+  const skill = result.artifact.claims.find(claim => claim.outputPath.startsWith('skills['))!
+  expect(skill.evidenceIds).toEqual(fixed.evidenceIds)
+  expect(result.artifact.markdown).toBe(clean.artifact.markdown)
+  expect(result.fixedEditorialRecoveries).toEqual([{ruleIds: ['EDITORIAL_INSTRUCTION']}])
+  expect(fixed.text).toContain('投递前')
+  expect(result.writingOrigins.get(skill.claimId)).toEqual({kind: 'fixed', slotId: fixed.slotId})
+})
+
+test('fixed qualification failure belongs to the fixed slot even when its evidence is shared', () => {
+  const f = fixture()
+  const fixed = f.plan.base.fixedBlocks![0]!
+  fixed.text += '（业绩待本人确认）。'
+  try {f.compile(f.compact); throw new Error('expected a fixed qualification failure')}
+  catch (error) {
+    expect(error).toBeInstanceOf(SupportedWritingError)
+    const issue = (error as SupportedWritingError).issues.find(issue => issue.code === 'WRITER_EDITORIAL_LEAK')
+    expect(issue).toMatchObject({writingOrigin: {kind: 'fixed', slotId: fixed.slotId}, writingValidationStage: 'compiler'})
+  }
+})
+
 test('a layout candidate cannot pass by removing an effective cloze and changing its supplement to omit', async () => {
   const f = fixture(), stripped = structuredClone(f.compact)
   stripped.entries[0]!.paragraphs[0]!.segments = stripped.entries[0]!.paragraphs[0]!.segments.filter(segment => segment.kind === 'fact')

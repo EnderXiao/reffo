@@ -1,11 +1,16 @@
 import type { ValidationIssue } from '@/v5/types'
 import {createDigest} from '@/harness/run-context'
+import {cleanEditorialFormatting} from '@/v5/composition/source-display'
 import type {EntryCorrectionDecision} from './recovery-diagnostics'
 import { SupportedWritingError } from './compiler'
 import { entryWritingOutputSchema, entryWritingPayload, type EntryBrief, type EntryWritingPlan, type WrittenEntry } from './entries'
 import { EntrySetValidationError, inspectEntrySet } from './entry-set'
 import {repairCoverageLedger} from './detail-ledger'
+import {projectFactSegments} from './entry-skeleton'
+import {writingNumbers} from './facts'
 
+const EDITORIAL_LEAK = 'WRITER_EDITORIAL_LEAK'
+const MAX_CORRECTION_ROUNDS = 2
 const CORRECTABLE = new Set([
   'WRITER_ENTRY_LAYOUT_EXCEEDED',
   'WRITER_GAP_OMISSION_INVALID',
@@ -85,6 +90,8 @@ function evidenceScope(entry: EntryBrief, issue: ValidationIssue, plan: EntryWri
 }
 
 function paragraphLocations(error: SupportedWritingError, issue: ValidationIssue): readonly number[] {
+  if (issue.writingOrigin?.kind === 'model') return issue.writingOrigin.paragraphIndices
+  if (issue.writingOrigin) return []
   // Skeleton issues already point to an original draft paragraph. Their entry
   // outputPath can be the first bullet and must not override that precise index.
   return issue.paragraphIndex === undefined ? error.sourceParagraphIndicesByPath.get(issue.outputPath ?? '') ?? []
@@ -103,8 +110,51 @@ function layoutCorrection(issue: ValidationIssue) {
   } catch {return undefined}
 }
 
+function sameValues(left: readonly string[], right: readonly string[]) {
+  return [...new Set(left)].sort().join('\0') === [...new Set(right)].sort().join('\0')
+}
+
+function patchEditorialParagraph(original: WrittenParagraph, replacement: WrittenParagraph,
+  affectedSegments?: ReadonlySet<number>): WrittenParagraph {
+  const validText = (before: string, after: string) => Boolean(after.trim())
+    && sameValues(writingNumbers(before), writingNumbers(after))
+  if (!sameValues(original.evidenceIds, replacement.evidenceIds)) return original
+  if (!original.segments && !replacement.segments) {
+    return validText(original.text, replacement.text) ? {...original, text: replacement.text} : original
+  }
+  if (!original.segments || !replacement.segments || original.segments.length !== replacement.segments.length) return original
+  const segments = original.segments.map((segment, index) => {
+    const next = replacement.segments![index]
+    if (affectedSegments && !affectedSegments.has(index) || segment.kind !== 'fact' || next.kind !== 'fact'
+      || !sameValues(segment.evidenceIds, next.evidenceIds)
+      || !validText(segment.text, next.text)) return segment
+    return {...segment, text: next.text}
+  })
+  return {...original, segments, text: projectFactSegments(segments)}
+}
+
+function cleanupEditorialParagraph(paragraph: WrittenParagraph): WrittenParagraph {
+  if (!paragraph.segments) {
+    const text = cleanEditorialFormatting(paragraph.text)
+    return text === paragraph.text ? paragraph : patchEditorialParagraph(paragraph, {...paragraph, text})
+  }
+  const segments = paragraph.segments.map(segment => segment.kind === 'fact'
+    ? {...segment, text: cleanEditorialFormatting(segment.text)} : segment)
+  return patchEditorialParagraph(paragraph, {...paragraph, segments})
+}
+
 function mergeCorrectedEntry(original: WrittenEntry, replacement: WrittenEntry, preserved: readonly number[],
   issues: NonNullable<EntryCorrectionPayload['correction']>['issues']): WrittenEntry {
+  if (issues.length && issues.every(issue => issue.code === EDITORIAL_LEAK)) {
+    if (replacement.paragraphs.length !== original.paragraphs.length) return original
+    return {...original, paragraphs: original.paragraphs.map((paragraph, index) => {
+      const local = issues.filter(issue => issue.paragraphIndices.includes(index))
+      if (!local.length) return paragraph
+      const segments = local.every(issue => issue.segmentIndex !== undefined && issue.paragraphIndices.length === 1)
+        ? new Set(local.map(issue => issue.segmentIndex!)) : undefined
+      return patchEditorialParagraph(paragraph, replacement.paragraphs[index], segments)
+    })}
+  }
   const gapIssue = (code: string) => /GAP|DETAIL|COVERAGE|UNCERTAINTY|DEPENDENT|SEGMENT|PROJECTION/u.test(code)
   const protectedParagraphs = original.paragraphs.flatMap((paragraph, index) => paragraph.segments?.some(segment => segment.kind !== 'fact')
     && !issues.some(issue => gapIssue(issue.code) && (!issue.paragraphIndices.length || issue.paragraphIndices.includes(index))) ? [index] : [])
@@ -180,19 +230,35 @@ export async function writeValidatedEntries<T>(input: {
     otherEntries?: WrittenEntry[]; renderedSkills?: Array<{text: string; evidenceIds: string[]}>;
     sourceParagraphIndices?: readonly number[]}) => WrittenEntry
   onDecision?: (decision: EntryCorrectionDecision) => void
+  canCorrect?: () => boolean
 }) {
   let payload: EntryCorrectionPayload = entryWritingPayload(input.plan)
   let previous: ReturnType<typeof entryWritingOutputSchema.parse> | undefined
   let initialIssueCodes: string[] | undefined
   const decisions: EntryCorrectionDecision[] = []
+  const seenEditorialCandidates = new Set<string>()
   const plannedEntries = new Map(input.plan.entries.map(entry => [entry.entryId, entry]))
   const record = (decision: EntryCorrectionDecision) => {decisions.push(decision); input.onDecision?.(decision)}
-  const mapErrors = (error: SupportedWritingError) => error.issues.filter(issue => issue.severity === 'error').map(issue => {
-    const entries = input.plan.entries.filter(entry => ownsIssue(entry, issue))
-    return {issue, entries, scope: entries.length === 1 ? evidenceScope(entries[0], issue, input.plan) : undefined}
-  })
-  const eligible = (items: ReturnType<typeof mapErrors>) => items.length > 0 && items.every(item => item.entries.length === 1
-    && (CORRECTABLE.has(item.issue.code) || item.scope?.correctable === true))
+  const mapErrors = (error: SupportedWritingError) => {
+    const seen = new Set<string>()
+    return error.issues.filter(issue => issue.severity === 'error').flatMap(issue => {
+      const origin = issue.writingOrigin
+      if (issue.code === EDITORIAL_LEAK) {
+        const key = JSON.stringify([issue.code, issue.subcode, origin, issue.segmentIndex])
+        if (seen.has(key)) return []
+        seen.add(key)
+      }
+      const entries = origin?.kind === 'model' ? input.plan.entries.filter(entry => origin.entryId === entry.entryId)
+        : origin ? [] : input.plan.entries.filter(entry => ownsIssue(entry, issue))
+      return [{issue, entries, scope: entries.length === 1 ? evidenceScope(entries[0], issue, input.plan) : undefined}]
+    })
+  }
+  const isCorrectable = (error: SupportedWritingError, {issue, entries, scope}: ReturnType<typeof mapErrors>[number]) =>
+    entries.length === 1 && (issue.code === EDITORIAL_LEAK
+      ? issue.writingOrigin?.kind === 'model' && paragraphLocations(error, issue).length > 0
+      : CORRECTABLE.has(issue.code) || scope?.correctable === true)
+  const eligible = (error: SupportedWritingError, items: ReturnType<typeof mapErrors>) => items.length > 0
+    && items.every(item => isCorrectable(error, item))
   const fail = (error: SupportedWritingError, recoveredEntryIds: string[] = []): never => {
     error.recoveryDiagnostics = {initialIssueCodes: initialIssueCodes ?? [], finalIssueCodes: [...new Set(error.issues
       .filter(issue => issue.severity === 'error').map(issue => issue.code))], recoveredEntryIds, decisions: [...decisions]}
@@ -206,7 +272,7 @@ export async function writeValidatedEntries<T>(input: {
       ...response, entries: response.entries.map(written => repairCoverageLedger(plannedEntries.get(written.entryId)!, written)),
     } : response
     const replacements = new Map(repaired.entries.map(entry => [entry.entryId, entry]))
-    const output = previous ? { ...previous, entries: previous.entries.map(entry => {
+    let output = previous ? { ...previous, entries: previous.entries.map(entry => {
       const replacement = replacements.get(entry.entryId)
       if (!replacement) return entry
       const preserved = payload.correction?.issues.find(issue => issue.entryId === entry.entryId)?.preserveParagraphIndices ?? []
@@ -215,31 +281,80 @@ export async function writeValidatedEntries<T>(input: {
     }) } : repaired
     try {
       return { result: input.validate(output), repairAttempts: attempt }
-    } catch (error) {
-      if (!(error instanceof SupportedWritingError)) throw error
+    } catch (failure) {
+      if (!(failure instanceof SupportedWritingError)) throw failure
+      let error = failure
       initialIssueCodes ??= [...new Set(error.issues.filter(issue => issue.severity === 'error').map(issue => issue.code))]
+      const initialEditorial = mapErrors(error).filter(item => item.issue.code === EDITORIAL_LEAK && isCorrectable(error, item))
+      const cleaned = output.entries.map(entry => {
+        const issues = initialEditorial.filter(item => item.entries[0].entryId === entry.entryId).map(item => item.issue)
+        const indices = [...new Set(issues.flatMap(issue => paragraphLocations(error, issue)))]
+        if (!indices.length) return entry
+        const paragraphs = entry.paragraphs.map((paragraph, index) => indices.includes(index) ? cleanupEditorialParagraph(paragraph) : paragraph)
+        if (createDigest(paragraphs) === createDigest(entry.paragraphs)) return entry
+        record({attempt, entryId: entry.entryId, locationKind: 'generated', reason: 'deterministic_cleanup',
+          disposition: 'local_recovery', outcome: 'applied', issueCodes: [EDITORIAL_LEAK],
+          issueSubcodes: [...new Set(issues.flatMap(issue => issue.subcode ? [issue.subcode] : []))],
+          detectedAt: issues[0].writingValidationStage, paragraphIndices: indices})
+        return {...entry, paragraphs}
+      })
+      if (cleaned.some((entry, index) => entry !== output.entries[index])) {
+        output = {...output, entries: cleaned}
+        try {
+          return {result: input.validate(output), repairAttempts: attempt}
+        } catch (nextError) {
+          if (!(nextError instanceof SupportedWritingError)) throw nextError
+          error = nextError
+        }
+      }
       const mapped = mapErrors(error)
-      const correctable = eligible(mapped)
-      const disposition = correctable && attempt < 2 ? 'repair' : correctable && input.recoverEntry ? 'local_recovery' : 'blocked'
-      for (const entryId of new Set(mapped.map(item => item.entries.length === 1 ? item.entries[0].entryId : null))) {
-        const issues = mapped.filter(item => (item.entries.length === 1 ? item.entries[0].entryId : null) === entryId).map(item => item.issue)
+      const correctable = eligible(error, mapped)
+      const hasEditorial = mapped.some(item => item.issue.code === EDITORIAL_LEAK)
+      const candidate = hasEditorial ? createDigest(mapped.map(({issue, entries}) => {
+        const indices = paragraphLocations(error, issue)
+        const written = output.entries.find(entry => entry.entryId === entries[0]?.entryId)
+        return [entries[0]?.entryId, issue.code, issue.subcode, indices,
+          written?.paragraphs.filter((_, index) => !indices.length || indices.includes(index)).map(paragraph => paragraph.text)]
+      })) : undefined
+      const repeated = candidate !== undefined && seenEditorialCandidates.has(candidate)
+      if (candidate) seenEditorialCandidates.add(candidate)
+      const canRepair = attempt < MAX_CORRECTION_ROUNDS && !repeated && (input.canCorrect?.() ?? true)
+      const canRecover = correctable && Boolean(input.recoverEntry) && !hasEditorial
+      const disposition = correctable && canRepair ? 'repair' : canRecover ? 'local_recovery' : 'blocked'
+      const groups = new Map<string, {entryId: string | null; locationKind: EntryCorrectionDecision['locationKind']; issues: ValidationIssue[]}>()
+      for (const {issue, entries} of mapped) {
+        const entryId = entries.length === 1 ? entries[0].entryId : null
+        const locationKind = entryId ? 'generated' : issue.writingOrigin?.kind === 'fixed' ? 'fixed'
+          : issue.writingOrigin?.kind === 'ambiguous' || entries.length > 1 ? 'ambiguous' : 'global'
+        const key = entryId ?? locationKind
+        if (!groups.has(key)) groups.set(key, {entryId, locationKind, issues: []})
+        groups.get(key)!.issues.push(issue)
+      }
+      for (const {entryId, locationKind, issues} of groups.values()) {
         record({attempt, entryId, disposition, issueCodes: [...new Set(issues.map(issue => issue.code))],
           issueSubcodes: [...new Set(issues.flatMap(issue => issue.subcode ? [issue.subcode] : []))],
           paragraphIndices: [...new Set(issues.flatMap(issue => paragraphLocations(error, issue)))],
           candidateDigest: createDigest(output.entries.find(entry => entry.entryId === entryId) ?? null),
-          ...(disposition === 'blocked' ? {outcome: 'blocked' as const} : {})})
+          locationKind, detectedAt: issues[0].writingValidationStage,
+          ...(disposition === 'blocked' ? {outcome: 'blocked' as const,
+            reason: locationKind === 'fixed' ? 'fixed_block_unrecoverable' : locationKind === 'ambiguous' ? 'ambiguous_origin'
+              : locationKind === 'global' ? 'missing_origin' : repeated ? 'no_progress'
+                : !correctable ? 'ineligible_issue' : attempt >= MAX_CORRECTION_ROUNDS ? 'attempt_limit' : 'deadline'} : {})})
       }
-      console.warn('[entry-writer.validation]', JSON.stringify({attempt, issues: mapped.map(({issue, entries, scope}) => ({
-        code: issue.code, ...(issue.subcode ? {subcode: issue.subcode} : {}), outputPath: issue.outputPath,
-        entryId: entries.length === 1 ? entries[0].entryId : null,
-        ...(issue.code === 'WRITER_EVIDENCE_INVALID' && scope ? {
-          invalidReferenceCount: scope.invalidCount, contextOnlyReferenceCount: scope.contextOnlyCount,
-          unknownReferenceCount: scope.unknownCount, duplicateReferenceCount: scope.duplicateCount,
-          knownOutsidePoolReferenceCount: scope.knownOutsidePoolCount,
-        } : {}),
-        correctionEligible: entries.length === 1 && (CORRECTABLE.has(issue.code) || scope?.correctable === true),
-      }))}))
-      if (attempt >= 2 && input.recoverEntry && correctable && !mapped.some(item => item.issue.code === 'WRITER_ENTRY_LAYOUT_EXCEEDED')) {
+      console.warn('[entry-writer.validation]', JSON.stringify({attempt, issues: mapped.map(item => {
+        const {issue, entries, scope} = item
+        return {
+          code: issue.code, ...(issue.subcode ? {subcode: issue.subcode} : {}),
+          entryId: entries.length === 1 ? entries[0].entryId : null,
+          ...(issue.code === 'WRITER_EVIDENCE_INVALID' && scope ? {
+            invalidReferenceCount: scope.invalidCount, contextOnlyReferenceCount: scope.contextOnlyCount,
+            unknownReferenceCount: scope.unknownCount, duplicateReferenceCount: scope.duplicateCount,
+            knownOutsidePoolReferenceCount: scope.knownOutsidePoolCount,
+          } : {}),
+          correctionEligible: isCorrectable(error, item),
+        }
+      })}))
+      if (!canRepair && canRecover && input.recoverEntry && !mapped.some(item => item.issue.code === 'WRITER_ENTRY_LAYOUT_EXCEEDED')) {
         const recoveredIds = new Set<string>()
         const triedUnits = new Set<string>()
         let recoveryOutput = output
@@ -291,12 +406,14 @@ export async function writeValidatedEntries<T>(input: {
             if (!(nextError instanceof SupportedWritingError)) throw nextError
             currentError = nextError
             pending = mapErrors(nextError)
-            if (!changed || !eligible(pending)) fail(nextError, [...recoveredIds].filter(id => !pending.some(item => item.entries[0]?.entryId === id)))
+            if (!changed || pending.some(item => item.issue.code === EDITORIAL_LEAK) || !eligible(nextError, pending)) {
+              fail(nextError, [...recoveredIds].filter(id => !pending.some(item => item.entries[0]?.entryId === id)))
+            }
           }
         }
         fail(currentError, [...recoveredIds].filter(id => !pending.some(item => item.entries[0]?.entryId === id)))
       }
-      if (attempt >= 2 || !correctable) fail(error)
+      if (!canRepair || !correctable) fail(error)
       const ids = new Set(mapped.map(item => item.entries[0].entryId))
       const entries = input.plan.entries.filter(entry => ids.has(entry.entryId))
       payload = {

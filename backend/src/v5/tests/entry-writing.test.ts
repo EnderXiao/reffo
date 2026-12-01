@@ -250,7 +250,7 @@ test('versioned entry prompt uses strict segments and budgets metadata without i
   expect(old.promptVersion).toBe('5.1.0-p06c-supported-writer-r19')
   expect(next.manifest.promptFilePath).toBe('prompts/P06C-entry.md')
   expect(next.schema).toBe(entryWritingV6OutputSchema)
-  expect(next.promptVersion).toBe('5.7.0-p06c-entry-routed-v6-r11')
+  expect(next.promptVersion).toBe('5.7.0-p06c-entry-routed-v6-r12')
   expect(next.maxOutputTokens).toBe(7200)
   expect(entryWritingPayload(f.entryPlan).outputLength).toEqual(writingPayload(f.base).outputLength)
   expect(next.messages[0].content.length).toBeLessThan(11000)
@@ -675,6 +675,28 @@ test.each([[false, true], [false, false], [true, true], [true, false]])(
   if (corrected) expect((await promise).repairAttempts).toBe(1)
   else await expect(promise).rejects.toThrow()
   expect(calls).toBe(corrected ? 2 : 3)
+})
+
+test('editorial rule in a compacted bullet identifies only the contributing draft paragraph', () => {
+  const f = fixture(true)
+  const target = f.entryPlan.entries.find(entry => entry.slot.kind === 'business_bullet')!
+  const entry = f.output.entries.find(item => item.entryId === target.entryId)!
+  const evidenceIds = entry.paragraphs[0].evidenceIds
+  entry.paragraphs = [
+    {role: 'detail', text: '参与团队产品迭代。', evidenceIds},
+    {role: 'detail', text: '支持团队完成需求梳理。', evidenceIds},
+    {role: 'detail', text: '团队交付3个功能，经本人确认。', evidenceIds},
+  ]
+  f.entryPlan.listItemHardLimit = f.entryPlan.entries.filter(item => item.slot.kind !== 'summary').length
+  try {
+    compileEntryWriting({output: f.output, entryPlan: f.entryPlan, resume: f.input.resume, policy: f.input.policy})
+    throw new Error('expected editorial wording to block')
+  } catch (error) {
+    expect(error).toBeInstanceOf(SupportedWritingError)
+    const issue = (error as SupportedWritingError).issues.find(issue => issue.code === 'WRITER_EDITORIAL_LEAK')
+    expect(issue).toMatchObject({writingValidationStage: 'compiler', subcode: 'EDITORIAL_VERIFICATION', paragraphIndex: 2,
+      outputPath: `${target.section}.${target.scopeId}.bullets[0]`, writingOrigin: {kind: 'model', entryId: target.entryId, paragraphIndices: [2]}})
+  }
 })
 
 test.each(['number', 'incomplete_metric'] as const)('correction retains every source paragraph after repeated compaction: %s', async variant => {
