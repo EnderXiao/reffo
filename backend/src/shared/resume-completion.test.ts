@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
-  applyCompletionCommand, beginRowEdit, COMPLETION_TEMPLATES, createCompletionDocument, createPlainCompletionDocument,
+  applyCompletionCommand, beginRowEdit, beginProtectedRowEdit, reconcileProtectedRowEdit, replayCompletionOperation, renderInlineCompletionHint, renderCompletionHint, COMPLETION_TEMPLATES, createCompletionDocument, createPlainCompletionDocument,
   migrateLegacyCompletion, normalizeCompletionDocument, normalizeGapValue, prepareResumeExport, reconcileRowEdit,
   renderCompletionPlaceholder, serializeDraft, serializeWithoutAllGapClauses, validateCompletionDocument, validateOmissionSafety,
   type CompletionCommand, type CompletionEditResult, type GapTemplate, type ResumeCompletionDocument, type ResumeGapSegment,
@@ -31,6 +31,51 @@ function success(result: CompletionEditResult): ResumeCompletionDocument {
 function refresh(document: ResumeCompletionDocument): ResumeCompletionDocument {
   return createCompletionDocument({documentId: document.documentId, revision: document.revision, blocks: document.blocks})
 }
+
+describe('protected row editing', () => {
+  test('editing both sides retains independent gaps, replays on the server, and allows later filling', () => {
+    const initial = fixture()
+    const extra = {...structuredClone(initial.blocks[0].segments[1]), gapId: 'gap-2'} as ResumeGapSegment
+    initial.blocks[0].segments.splice(2, 0, extra)
+    const document = refresh(initial)
+    const session = beginProtectedRowEdit(document, 'block-1')!
+    expect(session.draft).not.toContain('待补')
+    expect(session.draft).not.toContain('实际研究问题')
+    expect(session.fields!.map(field => field.id)).toEqual(['text-1', 'text-2'])
+    const fields = session.fields!.map(field => ({...field, value: field.value.replace('问卷与访谈', '用户\n访谈').replace('研究结论', '需求清单')}))
+    const edited = reconcileProtectedRowEdit(document, session, fields)
+    const next = success(edited)
+    expect(edited.ok && edited.operation?.kind).toBe('row_segments')
+    expect(serializeDraft(next)).toContain('用户 访谈')
+    expect(success(replayCompletionOperation(document, edited.ok ? edited.operation! : undefined!))).toEqual(next)
+    expect(next.blocks[0].segments.filter(segment => segment.kind === 'optional_gap_clause')).toEqual(document.blocks[0].segments.filter(segment => segment.kind === 'optional_gap_clause'))
+    const filled = success(applyCompletionCommand(next, command(next, 'fill', '支付流程不清晰')))
+    const exported = prepareResumeExport(filled)
+    expect(exported).toMatchObject({ok: true, omittedCount: 1})
+    if (exported.ok) {expect(exported.markdown).toContain('支付流程不清晰'); expect(exported.markdown).not.toContain('待完善')}
+    expect(reconcileProtectedRowEdit(next, session, fields)).toMatchObject({ok: false, issues: [{code: 'COMPLETION_REVISION_CONFLICT'}]})
+  })
+
+  test('protected IDs cannot be changed or injected and unchanged edits are no-ops', () => {
+    const document = fixture()
+    const session = beginProtectedRowEdit(document, 'block-1')!
+    expect(reconcileProtectedRowEdit(document, session, session.fields!)).toMatchObject({ok: true, changed: false})
+    expect(reconcileProtectedRowEdit(document, session, [{id: 'gap-1', value: '注入值'}])).toMatchObject({ok: false})
+    const fields = session.fields!.map(field => ({...field, value: '〔待补 1：任意内容〕'}))
+    expect(reconcileProtectedRowEdit(document, session, fields)).toMatchObject({ok: false})
+  })
+
+  test('only the inline hint loses terminal full stops, persisted prompts keep their fingerprint', () => {
+    const document = fixture()
+    const before = serializeDraft(document)
+    for (const hint of [undefined, '补充发现，说明判断依据。', '补充发现。。', 'Add a finding.']) {
+      const gap = {...COMPLETION_TEMPLATES.research_problem, template: 'research_problem' as const, hint}
+      expect(renderInlineCompletionHint(gap)).not.toMatch(/[。.]$/u)
+      expect(renderCompletionHint(gap)).toMatch(/[。.]$/u)
+    }
+    expect(serializeDraft(document)).toBe(before)
+  })
+})
 
 describe('completion projections and validation', () => {
   test('zero gaps remains valid and exports exact Markdown', () => {

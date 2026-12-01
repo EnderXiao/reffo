@@ -1,3 +1,4 @@
+import {projectJobAnalysis} from '@/shared/job-analysis'
 import {upgradeResumeCompletion} from '@/services/resume-completion-upgrade'
 import { Elysia, t } from 'elysia'
 import { RequestAuthError, resolveRequestUser } from '@/auth/request-context'
@@ -154,6 +155,9 @@ export function publicResumeHistory(record: ResumeHistoryRecord): ResumeHistoryR
   if (!record.process_result || typeof record.process_result !== 'object' || Array.isArray(record.process_result)) return record
   const {server_interview_basis: _privateBasis, server_completion_upgrade_archive: _privateArchive,
     server_interview_task: _privateTask, ...processResult} = record.process_result as Record<string, unknown>
+  if (processResult.matching && typeof processResult.matching === 'object' && !Array.isArray(processResult.matching)) {
+    processResult.matching = projectJobAnalysis(processResult.matching as import('@/types').MatchAnalysis)
+  }
   const optimized = processResult.optimized && typeof processResult.optimized === 'object' && !Array.isArray(processResult.optimized)
     ? processResult.optimized as Record<string, unknown> : undefined
   if (!optimized?.completion_document) return {...record, process_result: processResult}

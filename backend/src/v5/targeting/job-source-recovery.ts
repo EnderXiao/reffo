@@ -1,3 +1,4 @@
+import {admittedJobRequirementSpans, isJobRequirementText} from '@/shared/job-analysis'
 import {jobExtractionCandidateSchema} from '@/v5/schemas'
 import {deriveRequirementSemantics} from '@/v5/targeting/requirement-semantics'
 import type {TargetedJobExtraction} from '@/v5/targeting/contracts'
@@ -112,11 +113,12 @@ export function recoverJobExtractionFromSource(document: CanonicalSourceDocument
       continue
     }
     if (!isReadableBlock(block) || text === basicInfo.title || text === basicInfo.company || text === basicInfo.location) continue
-    const clauses = sourceClauses(block)
+    const clauses = sourceClauses(block).flatMap(clause => admittedJobRequirementSpans(clause.text, basicInfo).map(part => ({
+      text: part.text, start: clause.start + part.start, end: clause.start + part.end, category: part.category})))
     for (const clause of clauses) {
       const grounded = (candidatesByBlock.get(block.sourceBlockId) ?? []).flatMap(raw => {
         const quote = raw.verbatimText
-        if (typeof quote !== 'string' || !quote.trim()) return []
+        if (typeof quote !== 'string' || !quote.trim() || !isJobRequirementText(quote, basicInfo)) return []
         const span = exactSpan(block.text, quote, raw.blockRelativeSpan)
         if (!span || span.start < clause.start || span.end > clause.end) return []
         const category = candidateSchema.shape.category.safeParse(raw.category)
@@ -125,11 +127,11 @@ export function recoverJobExtractionFromSource(document: CanonicalSourceDocument
         const completeClause = coversSourceClause(block.text, clause, [span])
         const advisory = !category.success || !importance.success || explicitness.data !== 'explicit'
           || !completeClause || preference.test(clause.text) || preferredSection
-        return [{quote, span, category: category.data ?? 'other', importance: importance.data ?? 'nice_to_have', advisory}]
+        return [{quote, span, category: clause.category ?? category.data ?? 'other', importance: importance.data ?? 'nice_to_have', advisory}]
       })
       if (!coversSourceClause(block.text, clause, grounded.map(item => item.span))) {
         grounded.push({quote: clause.text, span: {start: clause.start, end: clause.end},
-          category: 'other', importance: 'nice_to_have', advisory: true})
+          category: clause.category ?? 'other', importance: 'nice_to_have', advisory: true})
       }
       for (const item of grounded) {
         const identity = item.quote.normalize('NFKC').toLowerCase().replace(/\s+/gu, '')

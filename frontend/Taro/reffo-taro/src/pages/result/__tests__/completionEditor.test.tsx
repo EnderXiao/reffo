@@ -1,12 +1,12 @@
 import {resumeExportApi} from '@/services/resumeExport'
 import {useState} from 'react'
 import {fireEvent, render, screen, waitFor} from '@testing-library/react'
-import {renderCompletionHint, createCompletionDocument, findGap, serializeDraft, type ResumeCompletionDocument} from '@/shared/resume-completion'
+import {renderCompletionHint, createPlainCompletionDocument, createCompletionDocument, findGap, serializeDraft, type ResumeCompletionDocument} from '@/shared/resume-completion'
 import {ResumePanel} from '../components/ResumePanel.h5'
 import {completionFixture, completionResult} from './completionFixture'
 
-function Harness({commit = async () => undefined, onDocument}: {commit?: () => Promise<void>; onDocument?: (doc: ResumeCompletionDocument) => void}) {
-  const [result, setResult] = useState(completionResult())
+function Harness({initial = completionFixture(), commit = async () => undefined, onDocument}: {initial?: ResumeCompletionDocument; commit?: () => Promise<void>; onDocument?: (doc: ResumeCompletionDocument) => void}) {
+  const [result, setResult] = useState(() => completionResult(initial))
   return <ResumePanel result={result} companyName='测试公司' positionName='产品经理'
     prepareDownload={async () => ({historyId: 'saved', documentId: result.optimized.completion_document!.documentId, revision: result.optimized.completion_document!.revision})}
     onOptimizedResumeChange={async () => undefined}
@@ -51,7 +51,8 @@ describe('相契简历原位填写', () => {
     render(<ResumePanel result={completionResult(document)} companyName='公司' positionName='岗位' onOptimizedResumeChange={async () => undefined}
       onCompletionDocumentChange={commit} />)
     const hint = '补上你交付的设计产物，体现方案落地能力。'
-    expect(screen.getAllByText(hint)).toHaveLength(1)
+    expect(screen.getAllByText(hint.slice(0, -1))).toHaveLength(1)
+    expect(globalThis.document.querySelector('.reffo-result__markdown-text')?.textContent).not.toContain('。。')
     fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
     expect(screen.getAllByText(hint)).toHaveLength(1)
     expect(screen.getByLabelText('实际交付名称').getAttribute('placeholder')).toBe('实际交付名称')
@@ -145,7 +146,7 @@ describe('相契简历原位填写', () => {
   test('多行编辑失败后修改草稿，重新提交替换完整原编辑范围', async () => {
     const commit = jest.fn().mockRejectedValueOnce(new Error('磁盘写入失败')).mockResolvedValue(undefined)
     const onDocument = jest.fn()
-    render(<Harness commit={commit} onDocument={onDocument} />)
+    render(<Harness initial={createPlainCompletionDocument('- 原正文。')} commit={commit} onDocument={onDocument} />)
     fireEvent.click(screen.getByRole('button', {name: '修改第 1 行'}))
     fireEvent.change(screen.getByLabelText('修改整行简历'), {target: {value: '- 已编辑 A。\n- 已编辑 B。'}})
     fireEvent.click(screen.getByRole('button', {name: '保存整行'}))
@@ -206,15 +207,33 @@ describe('相契简历原位填写', () => {
     expect(onDocument.mock.calls.map(call => call[0].revision)).toEqual([1, 2, 2])
   })
 
-  test('整行只删除短标记时清理完整可选分句', async () => {
+  test('整行编辑只加载正文并在保存后保留待补入口', async () => {
     const onDocument = jest.fn()
     render(<Harness onDocument={onDocument} />)
     fireEvent.click(screen.getByRole('button', {name: '修改第 1 行'}))
-    const input = screen.getByLabelText('修改整行简历') as HTMLTextAreaElement
-    fireEvent.change(input, {target: {value: input.value.replace(/〔待补[^〕]+〕/u, '')}})
+    const inputs = screen.getAllByRole('textbox') as HTMLTextAreaElement[]
+    expect(inputs.map(input => input.value)).toEqual(['参与需求梳理', '，支持评审。'])
+    expect(inputs.some(input => /待补|待完善|实际交付名称/.test(input.value))).toBe(false)
+    fireEvent.change(inputs[0], {target: {value: '参与需求梳理与评审'}})
     fireEvent.click(screen.getByRole('button', {name: '保存整行'}))
-    await waitFor(() => expect(screen.queryByLabelText('修改整行简历')).toBeNull())
-    expect(serializeDraft(onDocument.mock.calls[0][0])).toBe('- 参与需求梳理，支持评审。')
+    await waitFor(() => expect(screen.queryByLabelText('修改正文片段 1')).toBeNull())
+    expect(findGap(onDocument.mock.calls[0][0], 'deliverable')?.fill.state).toBe('empty')
+    expect(screen.getByRole('button', {name: '填写实际交付名称'})).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
+    fireEvent.change(screen.getByLabelText('实际交付名称'), {target: {value: '页面原型'}})
+    fireEvent.click(screen.getByRole('button', {name: '保存'}))
+    await waitFor(() => expect(screen.getByRole('button', {name: '修改实际交付名称'})).toBeTruthy())
+  })
+
+  test('只有待补字段的行只提供填空入口', () => {
+    const document = createCompletionDocument({schemaVersion: 'resume-completion-v4', documentId: 'identity-only', blocks: [
+      {blockId: 'identity', kind: 'heading1', prefix: '# ', segments: [{kind: 'identity_gap', gapId: 'identity-name',
+        detailId: 'name-detail', template: 'identity_name', element: 'identity', prefix: '', suffix: '', label: '姓名',
+        instruction: '填写希望出现在简历中的真实姓名', benefit: '便于招聘方识别与联系；未填写时下载将省略姓名', fill: {state: 'empty'}}]},
+    ]})
+    render(<Harness initial={document} />)
+    expect(screen.getByRole('button', {name: '填写姓名'})).toBeTruthy()
+    expect(screen.queryByRole('button', {name: '修改第 1 行'})).toBeNull()
   })
 
   test('组合输入的 Enter 不保存，主动省略可移除可选补充分句', async () => {

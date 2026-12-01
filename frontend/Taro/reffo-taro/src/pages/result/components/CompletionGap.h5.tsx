@@ -1,5 +1,5 @@
 import {useId, useRef} from 'react'
-import {normalizeGapValue, renderCompletionHint, type GapField} from '@/shared/resume-completion'
+import {normalizeGapValue, renderCompletionHint, renderInlineCompletionHint, type GapField} from '@/shared/resume-completion'
 import type {ResumeCompletionEditor} from '../model/useResumeCompletionEditor'
 import {ResumeEditActions, ResumeEditField} from './ResumeEditControls.h5'
 
@@ -45,7 +45,7 @@ export function CompletionGap({gap, editor, required = false}: {gap: GapField; e
         onKeyDown={event => {
           if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); editor.openGap(gap) }
         }}
-      >{gap.fill.state === 'filled' ? gap.fill.value : hint}</span>
+      >{gap.fill.state === 'filled' ? gap.fill.value : renderInlineCompletionHint(gap)}</span>
     )}
     {gap.suffix}
   </>

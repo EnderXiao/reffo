@@ -1,5 +1,5 @@
 import {describe, expect, spyOn, test} from 'bun:test'
-import {COMPLETION_TEMPLATES, applyCompletionCommand, createCompletionDocument, createPlainCompletionDocument, prepareResumeExport, serializeDraft, type ResumeCompletionDocument, type ResumeGapSegment} from '@/shared/resume-completion'
+import {COMPLETION_TEMPLATES, beginProtectedRowEdit, reconcileProtectedRowEdit, applyCompletionCommand, createCompletionDocument, createPlainCompletionDocument, prepareResumeExport, serializeDraft, type ResumeCompletionDocument, type ResumeGapSegment} from '@/shared/resume-completion'
 import {SqliteResumeHistoryRepository} from '@/repositories/resume-history-repository.sqlite'
 import {SupabaseResumeHistoryRepository} from '@/repositories/resume-history-repository.supabase'
 import type {ResumeHistoryRecord, SaveResumeHistoryInput} from '@/types'
@@ -272,4 +272,21 @@ describe('v2 completion persistence contract', () => {
     expect(new URL(output.requests[1]!.url).pathname).toBe('/rest/v1/rpc/commit_resume_history')
     expect(output.requests[1]!.body?.p_expected).toEqual({documentId: baseline.documentId, revision: baseline.revision, resolvedDigest: null, updatedAt: existing.updated_at})
   })
+})
+
+test('structured row edits persist through the same server replay check with all required fields retained', () => {
+  const baseline = v2Document()
+  const block = baseline.blocks[0]!
+  const session = beginProtectedRowEdit(baseline, block.blockId)!
+  const fields = session.fields!.map((field, index) => index === 0 ? {...field, value: field.value + '并整理需求'} : field)
+  const edited = reconcileProtectedRowEdit(baseline, session, fields)
+  if (!edited.ok) throw new Error(JSON.stringify(edited.issues))
+  expect(edited.operation?.kind).toBe('row_segments')
+  const input = v2Snapshot(edited.document, baseline, edited.operation)
+  expect(() => assertResumeCompletionSnapshot(input, null)).not.toThrow()
+  expect(prepareResumeExport(edited.document)).toMatchObject({ok: true, omittedClaimCount: 1})
+  const forged = structuredClone(input)
+  const journal = forged.completion_edit as {operations: Array<{fields: Array<{id: string; value: string}>}>}
+  journal.operations[0]!.fields.push({id: 'definition', value: '不能通过正文编辑伪造填空'})
+  expect(() => assertResumeCompletionSnapshot(forged, null)).toThrow('正文片段与原始版本不一致')
 })

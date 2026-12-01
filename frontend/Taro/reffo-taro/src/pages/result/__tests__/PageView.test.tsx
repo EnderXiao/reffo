@@ -170,7 +170,7 @@ describe('结果页', () => {
     expect(screen.queryByText('是否有更多团队管理经历？')).toBeNull()
   })
 
-  test('默认三项差距和策略，完整列表可展开再收起', () => {
+  test('差距最多五项可展开再收起，策略精选三项', () => {
     const current: ProcessResult = {...result, matching: {...result.matching,
       weakness_details: Array.from({length: 5}, (_, index) => ({id: `G${index}`, priority: 'medium', is_required: false,
         weakness: `具体差距${index + 1}`, evidence_type: 'direct_missing', evidence: '', suggestion: ''})),
@@ -181,21 +181,22 @@ describe('结果页', () => {
     expect(screen.queryByText('具体差距4')).toBeNull()
     expect(screen.queryByText('具体策略4')).toBeNull()
     fireEvent.click(screen.getByRole('button', {name: '查看全部 5 项差距'}))
-    fireEvent.click(screen.getByRole('button', {name: '查看全部 5 条策略'}))
+    expect(screen.queryByRole('button', {name: '查看全部 5 条策略'})).toBeNull()
     expect(screen.getByText('具体差距5')).toBeTruthy()
-    expect(screen.getByText('具体策略5')).toBeTruthy()
+    expect(screen.queryByText('具体策略5')).toBeNull()
     fireEvent.click(screen.getByRole('button', {name: '收起其他差距'}))
     expect(screen.queryByText('具体差距4')).toBeNull()
   })
 
-  test('超过三项的必要资格仍全部可见', () => {
+  test('超过三项的必要资格通过额外汇总保持可见', () => {
     const current: ProcessResult = {...result, matching: {...result.matching,
       weakness_details: Array.from({length: 5}, (_, index) => ({id: `G${index}`, priority: 'medium', is_required: index > 0,
         weakness: `资格判断${index}`, evidence_type: 'direct_missing', evidence: '', suggestion: ''})),
     }}
     render(<PageView {...model} result={current} />)
     for (const index of [1, 2, 3, 4]) expect(screen.getByText(`资格判断${index}`)).toBeTruthy()
-    expect(screen.getAllByText('必要条件')).toHaveLength(4)
+    expect(screen.getAllByText('必要条件')).toHaveLength(3)
+    expect(screen.getByText('还需核对以下必要条件')).toBeTruthy()
     expect(screen.queryByText('资格判断0')).toBeNull()
   })
 

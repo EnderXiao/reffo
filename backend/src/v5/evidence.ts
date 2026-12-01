@@ -1,3 +1,4 @@
+import {admittedJobRequirementSpans} from '@/shared/job-analysis'
 import { createHash } from 'node:crypto'
 import type {
   CanonicalSourceDocument,
@@ -1742,7 +1743,11 @@ export function buildJobRequirementBundle(
   candidate = validation.value ?? candidate
   const blocks = new Map(document.blocks.map(block => [block.sourceBlockId, block]))
   const localToRequirement = new Map<string, string>()
-  const requirementAtoms = candidate.requirementCandidates.map(requirement => {
+  const requirementAtoms = candidate.requirementCandidates
+    .flatMap(requirement => admittedJobRequirementSpans(requirement.verbatimText, candidate.basicInfo).map(part => ({...requirement,
+      verbatimText: part.text, normalizedRequirement: part.start === 0 && part.end === requirement.verbatimText.length ? requirement.normalizedRequirement : part.text,
+      category: part.category ?? requirement.category, blockRelativeSpan: {start: requirement.blockRelativeSpan.start + part.start, end: requirement.blockRelativeSpan.start + part.end}})))
+    .map(requirement => {
     const block = blocks.get(requirement.sourceBlockId)!
     const sourceSpan = {
       start: block.canonicalStart + requirement.blockRelativeSpan.start,

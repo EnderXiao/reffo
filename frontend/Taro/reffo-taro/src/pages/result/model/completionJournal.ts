@@ -71,7 +71,7 @@ export function rebaseCompletionEdits(
       if (claimState(original) !== claimState(next)) throw conflict()
       return {...operation, documentId: next.documentId, baseRevision: next.revision}
     }
-    if (operation.kind === 'row') {
+    if (operation.kind === 'row' || operation.kind === 'row_segments') {
       const before = original.blocks.find(block => block.blockId === operation.blockId)
       const after = next.blocks.find(block => block.blockId === operation.blockId)
       if (!before || JSON.stringify(before) !== JSON.stringify(after)) throw conflict()

@@ -89,33 +89,40 @@ describe('相契简历 v2 关联结果原位编辑', () => {
     expect(prepareResumeExport(submissions.at(-1)!.document)).toMatchObject({ok: true, omittedClaimCount: 1})
   })
 
-  test('整行仅删除必要标记仍保留依赖，不能下载原数字', async () => {
+  test('整行编辑保护三个必要空位，保存与重开后仍须逐项填写', async () => {
     const submissions: Submission[] = []
     render(<Harness onDocument={submission => submissions.push(submission)} />)
     fireEvent.click(screen.getByRole('button', {name: '修改第 1 行'}))
-    const input = screen.getByLabelText('修改整行简历') as HTMLTextAreaElement
-    fireEvent.change(input, {target: {value: input.value.replace(/〔待补[^〕]+〕/u, '')}})
+    expect((screen.getAllByRole('textbox') as HTMLTextAreaElement[]).map(input => input.value))
+      .toEqual(['完成四类能力设计', '，原材料记录有效率95%'])
+    expect(screen.queryByText(/〔待补/)).toBeNull()
+    fireEvent.change(screen.getByLabelText('修改正文片段 1'), {target: {value: '参与四类能力设计'}})
     fireEvent.click(screen.getByRole('button', {name: '保存整行'}))
-    await waitFor(() => expect(screen.queryByLabelText('修改整行简历')).toBeNull())
-    expect(prepareResumeExport(submissions.at(-1)!.document)).toMatchObject({ok: true, markdown: '- 完成四类能力设计', omittedClaimCount: 1})
-    expect(screen.getByRole('button', {name: '填写指标定义'})).toBeTruthy()
+    await waitFor(() => expect(screen.queryByLabelText('修改正文片段 1')).toBeNull())
+    expect(prepareResumeExport(submissions[0].document)).toMatchObject({ok: true, markdown: '- 参与四类能力设计', omittedClaimCount: 1})
+    for (const label of ['指标定义', '统计周期', '统计对象']) expect(screen.getByRole('button', {name: `填写${label}`})).toBeTruthy()
     replay(fixture(), submissions[0])
+    fireEvent.click(screen.getByRole('button', {name: '修改第 1 行'}))
+    expect((screen.getByLabelText('修改正文片段 1') as HTMLTextAreaElement).value).toBe('参与四类能力设计')
+    fireEvent.change(screen.getByLabelText('修改正文片段 1'), {target: {value: '未保存草稿'}})
+    fireEvent.click(screen.getByRole('button', {name: '取消'}))
+    await waitFor(() => expect(screen.queryByLabelText('修改正文片段 1')).toBeNull())
+    expect(submissions).toHaveLength(1)
   })
 
-  test('缺少依赖的部分改写被原编辑器阻止，完整改写记录为用户文本', async () => {
+  test('结构化正文片段提交失败后可重试，必要空位不会随正文修改消失', async () => {
+    const commit = jest.fn().mockRejectedValueOnce(new Error('磁盘失败')).mockResolvedValue(undefined)
     const submissions: Submission[] = []
-    render(<Harness onDocument={submission => submissions.push(submission)} />)
+    render(<Harness commit={commit} onDocument={submission => submissions.push(submission)} />)
     fireEvent.click(screen.getByRole('button', {name: '修改第 1 行'}))
-    const input = screen.getByLabelText('修改整行简历')
-    fireEvent.change(input, {target: {value: '- 完成四类能力设计，有效率95%。'}})
+    fireEvent.change(screen.getByLabelText('修改正文片段 1'), {target: {value: '完成方案与能力设计'}})
     fireEvent.click(screen.getByRole('button', {name: '保存整行'}))
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('无法确认必要口径'))
-    expect(submissions).toHaveLength(0)
-    fireEvent.change(input, {target: {value: '- 完成调研与方案设计。'}})
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('未保存，可重试'))
     fireEvent.click(screen.getByRole('button', {name: '保存整行'}))
-    await waitFor(() => expect(screen.queryByLabelText('修改整行简历')).toBeNull())
-    expect(submissions[0].document.blocks[0].segments).toContainEqual(expect.objectContaining({origin: 'user', replacedClaimIds: ['claim']}))
-    replay(fixture(), submissions[0])
+    await waitFor(() => expect(screen.queryByLabelText('修改正文片段 1')).toBeNull())
+    expect(submissions.map(submission => submission.document.revision)).toEqual([1, 1])
+    expect(findGap(submissions[1].document, 'gap-0')?.fill.state).toBe('empty')
+    replay(fixture(), submissions[1])
   })
 
   test('相同失败提交重试不增加版本，操作可从原稿重放', async () => {

@@ -70,14 +70,15 @@ test('a readable JD reaches matching when a requirement category is invalid', as
   expect(result.jobRequirementBundle.requirementAtoms).toContainEqual(expect.objectContaining({
     verbatimText: '要求熟练使用SQL', category: 'skill',
   }))
-  expect(result.matchScore.score).toBeNull()
-  expect(toMatchAnalysis({...result, resumeEvidenceBundle: extraction.resumeEvidenceBundle}).match_score).toBeNull()
+  expect(result.matchScore.score).toEqual(expect.any(Number))
+  expect(result.matchScore.metadata?.status).toBe('evaluated')
+  expect(toMatchAnalysis({...result, resumeEvidenceBundle: extraction.resumeEvidenceBundle}).match_score).toBe(result.matchScore.score)
 
   const generated = await singleStep.createWorkflow().generateResume(result).catch((cause: unknown) => {
     throw new Error(`Generation failed after ${singleStep.versions.join(', ')}`, {cause})
   })
   expect(generated.state).toBe('succeeded')
-  expect(generated.matchScore.score).toBeNull()
+  expect(generated.matchScore.score).toBe(result.matchScore.score)
 })
 
 test('a malformed P02 response falls back to the JD without inventing required qualifications', async () => {
@@ -100,7 +101,8 @@ test('a malformed P02 response falls back to the JD without inventing required q
     expect(input.canonicalJobDocument?.blocks.find(block => block.sourceBlockId === requirement.sourceBlockId)?.text)
       .toContain(requirement.verbatimText)
   }
-  expect(result.matchScore.score).toBeNull()
+  expect(result.matchScore.score).toEqual(expect.any(Number))
+  expect(result.matchScore.metadata?.status).toBe('evaluated')
 })
 
 test('a well-formed P02 response cannot promote a requirement with a false source quote', async () => {

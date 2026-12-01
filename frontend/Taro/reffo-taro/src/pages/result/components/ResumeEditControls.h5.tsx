@@ -3,16 +3,19 @@ import saveIcon from '@/assets/result/save.svg'
 import cancelIcon from '@/assets/result/cancel.svg'
 import type {ResumeCompletionEditor} from '../model/useResumeCompletionEditor'
 
-export function ResumeEditField({editor, inputRef, label, description, placeholder, submitOnEnter = false, onSave}: {
+export function ResumeEditField({editor, inputRef, label, description, placeholder, submitOnEnter = false, value, onChange, autoFocus = true, onSave}: {
   editor: ResumeCompletionEditor
   inputRef: RefObject<HTMLTextAreaElement>
   label: string
   description?: string
   placeholder?: string
   submitOnEnter?: boolean
+  value?: string
+  onChange?: (value: string) => void
+  autoFocus?: boolean
   onSave: () => void
 }) {
-  const draft = editor.active?.draft ?? ''
+  const draft = value ?? editor.active?.draft ?? ''
   useLayoutEffect(() => {
     const input = inputRef.current
     if (!input || globalThis.CSS?.supports?.('field-sizing', 'content')) return
@@ -26,11 +29,11 @@ export function ResumeEditField({editor, inputRef, label, description, placehold
   }, [draft, inputRef])
   useEffect(() => {
     const input = inputRef.current
-    if (!input) return
+    if (!input || !autoFocus) return
     input.focus({preventScroll: true})
     input.setSelectionRange(input.value.length, input.value.length)
     input.scrollIntoView?.({block: 'center', behavior: 'auto'})
-  }, [inputRef])
+  }, [inputRef, autoFocus])
 
   return <textarea
     ref={inputRef}
@@ -41,7 +44,7 @@ export function ResumeEditField({editor, inputRef, label, description, placehold
     rows={1}
     disabled={editor.saving}
     value={draft}
-    onChange={event => editor.setDraft(event.currentTarget.value)}
+    onChange={event => (onChange ?? editor.setDraft)(event.currentTarget.value)}
     onCompositionStart={() => editor.setComposing(true)}
     onCompositionEnd={() => editor.setComposing(false)}
     onKeyDown={event => {

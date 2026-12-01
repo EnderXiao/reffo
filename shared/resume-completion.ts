@@ -76,6 +76,7 @@ export interface CompletionCommand {
 }
 export type CompletionForwardOperation = {kind: 'gap'; command: CompletionCommand}
   | {kind: 'row'; documentId: string; baseRevision: number; blockId: string; draft: string}
+  | {kind: 'row_segments'; documentId: string; baseRevision: number; blockId: string; fields: CompletionRowField[]}
   | {kind: 'resolve_claim'; documentId: string; baseRevision: number; claimId: string; resolution: ClaimResolution}
 export type CompletionOperation = CompletionForwardOperation
   | {kind: 'restore'; documentId: string; baseRevision: number; previousDocument: ResumeCompletionDocument; operation: CompletionForwardOperation}
@@ -89,7 +90,9 @@ export interface CompletionRowEditSession {
   draft: string
   originalBlock: ResumeCompletionBlock
   tokens: Array<{ token: string; gapId: string }>
+  fields?: CompletionRowField[]
 }
+export interface CompletionRowField { id: string; value: string }
 export interface CompletionLoadResult {
   status: 'ready' | 'repair_required'
   document: ResumeCompletionDocument
@@ -146,6 +149,11 @@ const COMPLETION_HINTS: Record<GapTemplate, string> = {
 }
 export function renderCompletionHint(gap: Pick<GapField, 'template' | 'hint'>): string {
   return gap.hint || COMPLETION_HINTS[gap.template]
+}
+
+/** Inline hints share the sentence's punctuation, including for historical drafts. */
+export function renderInlineCompletionHint(gap: Pick<GapField, 'template' | 'hint'>): string {
+  return renderCompletionHint(gap).trim().replace(/[。．.]+$/u, '')
 }
 
 export function gapAnswerState(document: ResumeCompletionDocument, gap: GapField) {
@@ -685,6 +693,62 @@ export function beginRowEdit(document: ResumeCompletionDocument, blockId: string
   return {documentId: document.documentId, baseRevision: document.revision, blockId, draft, originalBlock: JSON.parse(JSON.stringify(block)) as ResumeCompletionBlock, tokens}
 }
 
+/** Empty fields and their connecting phrases never enter an editable text value. */
+export function beginProtectedRowEdit(document: ResumeCompletionDocument, blockId: string): CompletionRowEditSession | undefined {
+  const session = beginRowEdit(document, blockId)
+  if (!session) return undefined
+  if (!session.tokens.length) return session
+  const fields: CompletionRowField[] = []
+  const visit = (segment: ResumeCompletionSegment | ResumeRequiredDetailGap) => {
+    if (segment.kind === 'dependent_claim') segment.parts.forEach(visit)
+    else if (segment.kind === 'text') {
+      if (/[\p{L}\p{N}]/u.test(segment.markdown)) fields.push({id: segment.segmentId, value: segment.markdown})
+    } else if (segment.fill.state === 'filled') fields.push({id: segment.gapId, value: segment.fill.value})
+  }
+  session.originalBlock.segments.forEach(visit)
+  return {...session, fields, draft: JSON.stringify(fields), tokens: []}
+}
+
+export function reconcileProtectedRowEdit(document: ResumeCompletionDocument, session: CompletionRowEditSession, fields: CompletionRowField[]): CompletionEditResult {
+  if (document.recovery) return fail(issue('COMPLETION_RECOVERY_BLOCKED', '请先恢复原始填写文档。'))
+  if (document.documentId !== session.documentId || document.revision !== session.baseRevision) return fail(issue('COMPLETION_REVISION_CONFLICT', '简历已更新，请重新打开这一行。', session.blockId))
+  const original = document.blocks.find(block => block.blockId === session.blockId)
+  if (!original || JSON.stringify(original) !== JSON.stringify(session.originalBlock)) return fail(issue('COMPLETION_ROW_BASE_MISMATCH', '行编辑的原始结构已变化，请重新打开。', session.blockId))
+  const expected = beginProtectedRowEdit(document, session.blockId)?.fields
+  if (!expected || !Array.isArray(fields) || fields.length !== expected.length
+    || fields.some((field, index) => !record(field) || field.id !== expected[index].id || typeof field.value !== 'string' || field.value.length > MAX_TEXT)) {
+    return fail(issue('COMPLETION_OPERATION_INVALID', '正文片段与原始版本不一致，请重新打开编辑。', session.blockId))
+  }
+  fields = fields.map(field => ({...field, value: field.value.replace(/\r\n?|[\n\u2028\u2029]/gu, ' ')}))
+  if (fields.some(field => hasCompletionFragment(field.value))) return fail(issue('COMPLETION_TOKEN_DAMAGED', '请填写实际正文。', session.blockId))
+  if (fields.every((field, index) => field.value === expected[index].value)) return {ok: true, document, changed: false}
+  const changes = new Map(fields.map(field => [field.id, field.value]))
+  const next = cloneDocument(document)
+  const block = next.blocks.find(item => item.blockId === session.blockId)!
+  const update = (segment: ResumeCompletionSegment | ResumeRequiredDetailGap) => {
+    if (segment.kind === 'dependent_claim') {
+      const before = JSON.stringify(segment.parts)
+      segment.parts.forEach(update)
+      if (before !== JSON.stringify(segment.parts)) delete segment.resolution
+    } else if (segment.kind === 'text') {
+      const value = changes.get(segment.segmentId)
+      if (value !== undefined && value !== segment.markdown) {segment.markdown = value; segment.origin = 'user'}
+    } else if (segment.fill.state === 'filled') {
+      const value = normalizeGapValue(changes.get(segment.gapId) ?? segment.fill.value)
+      segment.fill = value ? {state: 'filled', value, origin: 'user'} : {state: 'empty'}
+    }
+  }
+  block.segments.forEach(update)
+  seal(next, document.revision + 1)
+  const checked = validateCompletionDocument(next)
+  if (!checked.ok) return checked
+  const previous = new Set(validateOmissionSafety(document).map(item => `${item.code}:${item.blockId}:${item.gapId}`))
+  const safety = validateOmissionSafety(next).filter(item => item.blockId === session.blockId || !previous.has(`${item.code}:${item.blockId}:${item.gapId}`))
+  if (safety.length) return {ok: false, issues: safety}
+  return {ok: true, document: next, changed: true, operation: {kind: 'row_segments', documentId: document.documentId,
+    baseRevision: document.revision, blockId: session.blockId, fields: fields.map(field => ({...field}))}}
+}
+
 function occurrences(value: string, needle: string): number[] {
   if (!needle) return []
   const found: number[] = []
@@ -935,7 +999,7 @@ export function reconcileRowEdit(document: ResumeCompletionDocument, session: Co
 export function replayCompletionOperation(document: ResumeCompletionDocument, operation: CompletionOperation): CompletionEditResult {
   const checked = validateCompletionDocument(document)
   if (!checked.ok) return checked
-  if (!record(operation) || !['gap', 'row', 'restore', 'resolve_claim'].includes(String(operation.kind))) return fail(issue('COMPLETION_OPERATION_INVALID', '编辑操作格式无效。'))
+  if (!record(operation) || !['gap', 'row', 'row_segments', 'restore', 'resolve_claim'].includes(String(operation.kind))) return fail(issue('COMPLETION_OPERATION_INVALID', '编辑操作格式无效。'))
   if (operation.kind === 'gap') return applyCompletionCommand(document, operation.command)
   if (operation.kind === 'resolve_claim') return resolveCompletionClaim(document, operation)
   if (!shortString(operation.documentId) || !Number.isSafeInteger(operation.baseRevision) || operation.baseRevision < 0) {
@@ -943,11 +1007,16 @@ export function replayCompletionOperation(document: ResumeCompletionDocument, op
   }
   if (operation.documentId !== document.documentId || operation.baseRevision !== document.revision) return fail(issue('COMPLETION_REVISION_CONFLICT', '简历已更新，无法重放旧编辑。'))
   if (operation.kind === 'restore') {
-    if (!record(operation.operation) || !['gap', 'row', 'resolve_claim'].includes(String(operation.operation.kind))) return fail(issue('COMPLETION_RESTORE_INVALID', '只能撤回一次明确的编辑操作。'))
+    if (!record(operation.operation) || !['gap', 'row', 'row_segments', 'resolve_claim'].includes(String(operation.operation.kind))) return fail(issue('COMPLETION_RESTORE_INVALID', '只能撤回一次明确的编辑操作。'))
     const forward = replayCompletionOperation(operation.previousDocument, operation.operation)
     if (!forward.ok || JSON.stringify(forward.document) !== JSON.stringify(document)) return fail(issue('COMPLETION_RESTORE_INVALID', '无法核对要撤回的编辑，原稿已保留。'))
     const next = seal(cloneDocument(operation.previousDocument), document.revision + 1)
     return {ok: true, document: next, changed: true, operation}
+  }
+  if (operation.kind === 'row_segments') {
+    const session = beginProtectedRowEdit(document, operation.blockId)
+    if (!session) return fail(issue('COMPLETION_BLOCK_NOT_FOUND', '原始编辑行不存在。', operation.blockId))
+    return reconcileProtectedRowEdit(document, session, operation.fields)
   }
   if (!shortString(operation.blockId) || typeof operation.draft !== 'string' || operation.draft.length > MAX_TEXT) {
     return fail(issue('COMPLETION_OPERATION_INVALID', '整行编辑内容无效。'))

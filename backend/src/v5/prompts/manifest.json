@@ -4,14 +4,14 @@
   "variants": {
     "P06C_ENTRY": "5.7.0-p06c-entry-routed-v6-r12",
     "P06C_STRUCTURAL": "5.1.0-p06c-supported-writer-r19",
-    "P03_TARGETED": "5.1.0-p03-job-fit-map-r18",
-    "P03R_TARGETED": "5.1.0-p03r-job-fit-map-repair-r19"
+    "P03_TARGETED": "5.1.0-p03-job-fit-map-r20",
+    "P03R_TARGETED": "5.1.0-p03r-job-fit-map-repair-r21"
   },
   "components": {
     "P01": "5.0.0-p01-resume-evidence-r20",
     "P01R": "5.0.0-p01r-resume-evidence-repair-r20",
-    "P02": "5.1.0-p02-job-success-profile-r10",
-    "P02R": "5.1.0-p02r-job-success-profile-repair-r8",
+    "P02": "5.1.0-p02-job-success-profile-r11",
+    "P02R": "5.1.0-p02r-job-success-profile-repair-r9",
     "P03": "5.1.0-p03-job-fit-map-r5",
     "P03R": "5.1.0-p03r-job-fit-map-repair-r4",
     "P04": "5.0.0-p04-strategy-resolution-r2",

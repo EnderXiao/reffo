@@ -226,6 +226,7 @@ export interface MatchingResult {
   score_formula_version?: string;
   score_calibration_status?: 'pending' | 'calibrated' | 'rules_based';
   score_basis?: 'current_material_requirement_coverage';
+  score_status?: import('@/shared/job-analysis').MatchScoreStatus
   score_confidence?: 'high' | 'medium' | 'low';
   action_plan?: ResumeActionPlan;
   requirement_judgments?: RequirementJudgmentBundle;

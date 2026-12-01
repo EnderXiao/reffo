@@ -989,9 +989,7 @@ export class V5ResumeOptimizationWorkflow {
       })
       matchAnalysis.actionPlan ??= buildEditorialActionLedger({resume: resumeEvidenceBundle, match: matchAnalysis})
       const actionPlan = matchAnalysis.actionPlan
-      const verifiedScore = jobExtractionMode ? null : calculateV5MatchScore({resume: resumeEvidenceBundle, job: jobRequirementBundle, match: matchAnalysis})
-      const matchScore: V5WorkflowResult['matchScore'] = verifiedScore ?? {formulaVersion: 'match-score-v3', score: null,
-        label: 'based_on_current_material', confidence: 'low', components: [], metadata: {calibrationStatus: 'pending'}}
+      const matchScore = calculateV5MatchScore({resume: resumeEvidenceBundle, job: jobRequirementBundle, match: matchAnalysis})
       if (targetedCandidate && !jobFitMap) throw new Error('JOB_TARGETING_FIT_MAP_MISSING')
       const targeting = targetedCandidate && jobFitMap ? { profile: targetedCandidate.jobSuccessProfile, targets: jobTargets, fit: jobFitMap } : undefined
       if (targeting) await this.onTargetingAnalysis?.(targeting)

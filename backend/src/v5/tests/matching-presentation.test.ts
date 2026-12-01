@@ -80,9 +80,11 @@ test.each(['unknown','explicit_gap','conflicted'] as const)('%s fallback advice 
   expect(fixture.fit).toEqual(before)
   expect(gap.safeHandling).toContain(status === 'unknown' ? '不写成已有能力' : status === 'explicit_gap' ? '不改写为已满足' : '先核对')
   const strategy = present(fixture).publicResult.optimization_strategy_details!.find(item => item.related_gap_ids.includes(gap.gapId))!
-  expect(strategy.related_gap_ids).toEqual([gap.gapId])
-  expect(strategy.optimization_example.optimized_content).toBe('')
-  if (status === 'unknown') expect(strategy.optimization_example.source_quote).toBe('')
+  if (status === 'unknown') expect(strategy).toBeUndefined()
+  else {
+    expect(strategy.related_gap_ids).toEqual([gap.gapId])
+    expect(strategy.optimization_example.optimized_content).toBe('')
+  }
 })
 
 const requiredCases: Array<[RequirementCategory,RequirementImportance,'explicit'|'semantic_summary',boolean]> = [

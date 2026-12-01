@@ -367,7 +367,7 @@ export interface V5MatchAnalysis {
 export interface MatchScoreBreakdown {
   formulaVersion: 'match-score-v1' | 'match-score-v2' | 'match-score-v3'
   score: number | null
-  metadata?: {candidateScore?: number | null; calibrationStatus?: 'pending' | 'calibrated' | 'rules_based'; scoreBasis?: 'current_material_requirement_coverage'; evaluatedGroupCount?: number; unprovenGroupCount?: number; conflictingGroupCount?: number; deduplicatedRequirementCount?: number}
+  metadata?: {status?: import('@/shared/job-analysis').MatchScoreStatus; candidateScore?: number | null; calibrationStatus?: 'pending' | 'calibrated' | 'rules_based'; scoreBasis?: 'current_material_requirement_coverage'; evaluatedGroupCount?: number; unprovenGroupCount?: number; conflictingGroupCount?: number; deduplicatedRequirementCount?: number}
   label: 'based_on_current_material'
   confidence: 'high' | 'medium' | 'low'
   components: Array<{

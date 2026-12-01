@@ -15,8 +15,8 @@ describe('score-grade', () => {
 })
 
 test('未校准或未知分数不会显示为低分等级', () => {
-  expect(resolveResumeGrade(null)).toBe('待评估')
-  expect(resolveResumeGrade(undefined)).toBe('待评估')
-  expect(resolveResumeGrade(Number.NaN)).toBe('待评估')
+  expect(resolveResumeGrade(null)).toBe('暂无评级')
+  expect(resolveResumeGrade(undefined)).toBe('暂无评级')
+  expect(resolveResumeGrade(Number.NaN)).toBe('暂无评级')
   expect(resolveResumeGrade(0)).toBe('D')
 })

@@ -1,3 +1,4 @@
+import {projectJobAnalysis} from '@/shared/job-analysis'
 import { strategyResultExcerpts } from '@/shared/resume-strategy'
 import { deliveredResumeMarkdown } from '@/v5/delivery-markdown'
 import { calculateExperienceDuration } from '@/v5/experience-duration'
@@ -192,9 +193,10 @@ export function toMatchAnalysis(result: Pick<V5WorkflowResult, 'resumeEvidenceBu
   const internshipSummary = duration.internship.scopeIds.length
     ? duration.internship.months === null ? '实习时间单独记录，部分日期待核对，不与全职直接相加。' : `实习时间并集${duration.internship.months}个月，单独计算。` : ''
   const jd = toJdStructure(result)
-  return {
+  return projectJobAnalysis({
     match_score: result.matchScore.score,
     score_formula_version: result.matchScore.formulaVersion,
+    score_status: result.matchScore.metadata?.status ?? (result.matchScore.score === null ? 'insufficient_evidence' : 'evaluated'),
     ...(result.matchScore.metadata?.scoreBasis ? {score_basis: result.matchScore.metadata.scoreBasis, score_confidence: result.matchScore.confidence} : {}),
     ...(result.matchAnalysis.judgmentBundle ? {requirement_judgments: result.matchAnalysis.judgmentBundle} : {}),
     experience_duration: duration,
@@ -264,7 +266,7 @@ export function toMatchAnalysis(result: Pick<V5WorkflowResult, 'resumeEvidenceBu
       hypotheses_used: result.matchAnalysis.contextUsed.map(item => item.effect),
     },
     jd_structure: jd,
-  }
+  })
 }
 
 function toInterviewSuggestions(result: V5WorkflowResult): InterviewSuggestions | undefined {

@@ -149,6 +149,7 @@ export interface MatchAnalysis {
   score_formula_version?: 'match-score-v1' | 'match-score-v2' | 'match-score-v3'
   score_calibration_status?: 'pending' | 'calibrated' | 'rules_based'
   score_basis?: 'current_material_requirement_coverage'
+  score_status?: import('@/shared/job-analysis').MatchScoreStatus
   score_confidence?: 'high' | 'medium' | 'low'
   requirement_analysis?: RequirementAnalysis
   match_score: number | null

@@ -30,6 +30,9 @@ jobs:
         run: bun ../shared/sync-resume-strategy.mjs --check
       - name: Check shared completion module
         run: bun ../shared/sync-resume-completion.mjs --check
+
+      - name: Check shared job analysis rules
+        run: bun ../shared/sync-job-analysis.mjs --check
       - name: Check tracking catalog against frontend
         run: bun --no-env-file scripts/check-tracking-catalog.ts
       - name: Validate Supabase migration inventory

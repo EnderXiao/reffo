@@ -1,3 +1,4 @@
+import {isJobRequirementText} from '@/shared/job-analysis'
 import type { CanonicalSourceDocument } from '@/v5/types'
 import type { TargetedJobExtraction, JobSuccessProfile } from '@/v5/targeting/contracts'
 import { normalizeRequirementAnalysis, type RequirementAnalysis, type RequirementAnalysisItem } from '@/job-analysis/requirements'
@@ -14,7 +15,7 @@ export function buildRequirementAnalysis(candidate: TargetedJobExtraction, docum
   })
   const externalRequirements = profile.requirements.flatMap(condition => {
     const source = candidate.requirementCandidates.find(item => item.requirementLocalId === condition.requirementLocalId)
-    if (!source) return []
+    if (!source || !isJobRequirementText(source.verbatimText, candidate.basicInfo)) return []
     return [{ id: `external:${condition.requirementLocalId}`, text: condition.sourceQuote,
       basis: 'explicit' as const, strength: condition.condition === 'unclear' ? 'unspecified' as const : condition.condition,
       sourceQuotes: [condition.sourceQuote], rationale: '' }]
