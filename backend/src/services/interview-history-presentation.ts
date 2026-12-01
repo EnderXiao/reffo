@@ -1,6 +1,7 @@
 import type {InterviewPresentation, InterviewSuggestions, ResumeHistoryRecord} from '@/types'
 import {currentInterviewSnapshot, savedInterviewGenerationBasis} from '@/v5/current-interview-snapshot'
 import {buildLegacyInterviewPresentation} from '@/v5/interview-presentation'
+import {isInterviewerQuestion} from '@/v5/interview-question-direction'
 import {jobRequirementBundleSchema, resumeEvidenceBundleSchema} from '@/v5/schemas'
 import {restoreInterviewUserFacts} from '@/v5/interview-user-facts'
 
@@ -20,7 +21,9 @@ export function projectHistoryInterviewPresentation(history: ResumeHistoryRecord
           && item.source_references.every(value => {const ref = record(value); return ref && typeof ref.evidence_id === 'string'
             && typeof ref.source_scope_id === 'string' && typeof ref.source_quote === 'string' && ['source_resume', 'user_fact'].includes(String(ref.source_kind))})))
     }),
-    follow_up_questions: Array.isArray(raw.follow_up_questions) ? raw.follow_up_questions.filter((value): value is string => typeof value === 'string') : [],
+    follow_up_questions: Array.isArray(raw.follow_up_questions)
+      ? raw.follow_up_questions.filter((value): value is string => typeof value === 'string' && !isInterviewerQuestion(value))
+      : [],
   }
   const reference = record(raw.based_on_document) ?? record(record(raw.presentation)?.basedOnDocument)
   const basedOnDocument: InterviewPresentation['basedOnDocument'] = reference && typeof reference.documentId === 'string'

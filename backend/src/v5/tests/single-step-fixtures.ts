@@ -14,7 +14,7 @@ type Payload = Partial<ReturnType<typeof entryWritingPayload>> & {
   resumeContext: { facts: Array<{ evidenceId: string; claimType: string }> }
 }
 
-export function createSingleStepFixture(options: { inlineGap?: boolean } = {}) {
+export function createSingleStepFixture(options: { inlineGap?: boolean; reverseFollowUps?: boolean } = {}) {
   const versions: string[] = []
   const interviewInputs: unknown[] = []
   const provider: LlmProvider = { complete: async input => {
@@ -68,11 +68,22 @@ export function createSingleStepFixture(options: { inlineGap?: boolean } = {}) {
       for (let i = 0; i < content.length; i += 9) input.onContentDelta!(content.slice(i, i + 9))
       return { provider: 'fake', model: 'fixture', content, latencyMs: 1, physicalAttempts: 1,
         inputTokens: 30, outputTokens: 50, finishReason: 'stop' }
-    } else if (version.includes('-p10-')) {
-      interviewInputs.push(payload)
-      const bundle = payload.resumeEvidenceBundle!
+    } else if (version.includes('-p10-') || version.includes('-p10r-')) {
+      const repair = version.includes('-p10r-')
+      const repairPayload = repair ? payload as unknown as { originalEnvelope: { payload: Payload }; validationIssues: unknown[] } : undefined
+      if (repairPayload) expect(repairPayload.validationIssues).toEqual([0, 1, 2].map(index => expect.objectContaining({
+        code: 'INTERVIEW_FOLLOW_UP_DIRECTION_INVALID', outputPath: `followUpQuestions[${index}].question`,
+      })))
+      const interviewPayload = repairPayload?.originalEnvelope.payload ?? payload
+      interviewInputs.push(interviewPayload)
+      const bundle = interviewPayload.resumeEvidenceBundle!
       const fact = bundle.evidenceAtoms.find(f => f.claimType === 'deliverable')!
-      const requirement = payload.jobRequirementBundle!.requirementAtoms[0].requirementId
+      const requirement = interviewPayload.jobRequirementBundle!.requirementAtoms[0].requirementId
+      const followUps = options.reverseFollowUps && !repair ? [
+        '你如何判断视觉方案是否值得上线？请结合验证项目中的一次取舍说明你的判断标准。',
+        '在道路危险源定位项目中，你当时如何决定哪些变量固定、哪些允许变化？',
+        '你有论文发表记录。请说明你在这些工作中的具体贡献与作者位次。',
+      ] : [1, 2, 3].map(i => `岗位的第${i}项成功标准是什么？`)
       value = {schemaVersion: '5.0.0',
         questions: ['core_task', 'project_deep_dive', 'gap_or_transfer', 'context_scenario'].map(category => ({
           question: '你如何参与产品迭代？', category, relatedRequirementIds: [requirement], relatedEvidenceIds: [fact.evidenceId],
@@ -83,7 +94,7 @@ export function createSingleStepFixture(options: { inlineGap?: boolean } = {}) {
             '围绕参与团队交付3个功能，准备需求取舍和协作记录，说明本人具体贡献如何支持产品规划工作。',
             '用团队交付的功能收束，保留参与归因；实际业务效果需补充可核验反馈，不把功能交付等同于业绩提升。',
           ]}],
-        followUpQuestions: [1, 2, 3].map(i => ({question: `岗位的第${i}项成功标准是什么？`, purpose: '了解职责',
+        followUpQuestions: followUps.map(question => ({question, purpose: '了解职责',
           relatedRequirementIds: [requirement], assumptionContextIds: []})),
       }
     } else throw new Error('UNEXPECTED_MODEL_STAGE')

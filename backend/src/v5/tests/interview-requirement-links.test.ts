@@ -131,9 +131,11 @@ describe('explicit interview story requirement links', () => {
   test('P10 and repair use the same explicit association and selective-topic contract', () => {
     for (const component of ['P10', 'P10R'] as const) {
       const compiled = compileV5Prompt({ component, envelope: { payload: {} } })
-      expect(compiled.promptVersion).toContain('interview-links-v5-r17')
+      expect(compiled.promptVersion).toContain('interview-links-v5-r18')
       const prompt = compiled.messages.map(message => message.content).join('\n')
       expect(prompt).toContain('根键固定为 schemaVersion、questions、storyRecommendations、followUpQuestions')
+      expect(prompt).toContain('由候选人向面试官提出')
+      if (component === 'P10R') expect(prompt).toContain('INTERVIEW_FOLLOW_UP_DIRECTION_INVALID')
       expect(prompt).toContain('requirementLinks')
       expect(prompt).toMatch(/(?:共享证据|证据共享)、同公司或 actionIds/)
       expect(prompt).toContain('preparationTopics 只')

@@ -1,5 +1,6 @@
 import { WRITING_FOCUS_VERSION, isWritingFocusPractice, measureWritingFocusCoverage, selectWritingProjectScopes, type WritingFocus } from '@/v5/planning/writing-focus'
 import { interviewDeliveryContradictions } from '@/v5/interview-delivery-boundaries'
+import { isInterviewerQuestion } from '@/v5/interview-question-direction'
 import { createHash } from 'node:crypto'
 import { formatTimelineHeading as timelineHeading } from '@/v5/composition/timeline-display'
 import { deriveInterviewCaseGroups } from '@/v5/interview-source-structure'
@@ -3148,7 +3149,16 @@ export function validateInterviewPreparation(input: {
     }
   }
   for (const [index, followUp] of input.preparation.followUpQuestions.entries()) {
-    checkReferences(`followUpQuestions[${index}]`, [], followUp.relatedRequirementIds, followUp.assumptionContextIds)
+    const path = `followUpQuestions[${index}]`
+    checkReferences(path, [], followUp.relatedRequirementIds, followUp.assumptionContextIds)
+    if (isInterviewerQuestion(followUp.question)) {
+      issues.push(issue({
+        code: 'INTERVIEW_FOLLOW_UP_DIRECTION_INVALID',
+        outputPath: `${path}.question`,
+        message: '反问要求候选人解释自己的经历或贡献，提问角色方向错误。',
+        expectedConstraint: '由候选人向面试官提出可由对方回答的岗位、团队或工作问题。',
+      }))
+    }
   }
 
   return { passed: !issues.some(item => item.severity === 'error'), issues, value: input.preparation }
