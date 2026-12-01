@@ -83,6 +83,36 @@ describe('相契简历原位填写', () => {
     expect(screen.queryByText('还有 1 处待补')).toBeNull()
   })
 
+  test('空白填空无法通过保存按钮或 Enter 提交，清空后重新禁用', async () => {
+    const onDocument = jest.fn()
+    render(<Harness onDocument={onDocument} />)
+    fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
+    const input = screen.getByLabelText('实际交付名称')
+    const save = screen.getByRole<HTMLButtonElement>('button', {name: '保存'})
+
+    expect(save.disabled).toBe(true)
+    fireEvent.click(save)
+    fireEvent.keyDown(input, {key: 'Enter'})
+    expect(onDocument).not.toHaveBeenCalled()
+
+    fireEvent.change(input, {target: {value: ' \t\n　'}})
+    expect(save.disabled).toBe(true)
+    fireEvent.keyDown(input, {key: 'Enter'})
+    expect(onDocument).not.toHaveBeenCalled()
+
+    fireEvent.change(input, {target: {value: '交互原型'}})
+    expect(save.disabled).toBe(false)
+    fireEvent.change(input, {target: {value: ''}})
+    expect(save.disabled).toBe(true)
+    fireEvent.click(save)
+    fireEvent.keyDown(input, {key: 'Enter'})
+    expect(onDocument).not.toHaveBeenCalled()
+
+    fireEvent.change(input, {target: {value: '交互原型'}})
+    fireEvent.click(save)
+    await waitFor(() => expect(onDocument).toHaveBeenCalledTimes(1))
+  })
+
   test('保存失败保留输入，重试不重复增加版本', async () => {
     const commit = jest.fn().mockRejectedValueOnce(new Error('磁盘写入失败')).mockResolvedValue(undefined)
     const onDocument = jest.fn()
@@ -97,15 +127,14 @@ describe('相契简历原位填写', () => {
     expect(onDocument.mock.calls.map(call => call[0].revision)).toEqual([1, 1])
   })
 
-  test.each(['Enter', '保存'])('移除失败后通过“%s”重试原提交并保留撤销', async retryAction => {
+  test('移除失败后通过“不补充”重试原提交并保留撤销', async () => {
     const commit = jest.fn().mockRejectedValueOnce(new Error('磁盘写入失败')).mockResolvedValue(undefined)
     const onDocument = jest.fn()
     render(<Harness commit={commit} onDocument={onDocument} />)
     fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
-    fireEvent.click(screen.getByRole('button', {name: '保存'}))
+    fireEvent.click(screen.getByRole('button', {name: '不补充，移除此分句'}))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('未保存，可重试'))
-    if (retryAction === 'Enter') fireEvent.keyDown(screen.getByLabelText('实际交付名称'), {key: 'Enter'})
-    else fireEvent.click(screen.getByRole('button', {name: '保存'}))
+    fireEvent.click(screen.getByRole('button', {name: '不补充，移除此分句'}))
     await waitFor(() => expect(screen.queryByLabelText('实际交付名称')).toBeNull())
     expect(onDocument.mock.calls.map(call => call[0].revision)).toEqual([1, 1])
     expect(serializeDraft(onDocument.mock.calls[1][0])).toBe('- 参与需求梳理，支持评审。')
@@ -152,7 +181,7 @@ describe('相契简历原位填写', () => {
     fireEvent.click(screen.getByRole('button', {name: '取消'}))
     expect(screen.getByRole('button', {name: '填写实际交付名称'})).toBeTruthy()
     fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
-    fireEvent.click(screen.getByRole('button', {name: '保存'}))
+    fireEvent.click(screen.getByRole('button', {name: '不补充，移除此分句'}))
     await waitFor(() => expect(screen.queryByLabelText('实际交付名称')).toBeNull())
     expect(screen.queryByText('，交付设计产物')).toBeNull()
     fireEvent.click(screen.getByRole('button', {name: '撤销移除'}))
@@ -165,7 +194,7 @@ describe('相契简历原位填写', () => {
     const onDocument = jest.fn()
     render(<Harness commit={commit} onDocument={onDocument} />)
     fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
-    fireEvent.click(screen.getByRole('button', {name: '保存'}))
+    fireEvent.click(screen.getByRole('button', {name: '不补充，移除此分句'}))
     await waitFor(() => expect(screen.queryByLabelText('实际交付名称')).toBeNull())
     fireEvent.click(screen.getByRole('button', {name: '撤销移除'}))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('撤销未保存'))
@@ -188,7 +217,7 @@ describe('相契简历原位填写', () => {
     expect(serializeDraft(onDocument.mock.calls[0][0])).toBe('- 参与需求梳理，支持评审。')
   })
 
-  test('组合输入的 Enter 不保存，空白确认只移除可选补充分句', async () => {
+  test('组合输入的 Enter 不保存，主动省略可移除可选补充分句', async () => {
     const onDocument = jest.fn()
     render(<Harness onDocument={onDocument} />)
     fireEvent.click(screen.getByRole('button', {name: '填写实际交付名称'}))
@@ -199,7 +228,7 @@ describe('相契简历原位填写', () => {
     expect(onDocument).not.toHaveBeenCalled()
     fireEvent.compositionEnd(input)
     fireEvent.change(input, {target: {value: '   '}})
-    fireEvent.click(screen.getByRole('button', {name: '保存'}))
+    fireEvent.click(screen.getByRole('button', {name: '不补充，移除此分句'}))
     await waitFor(() => expect(screen.queryByLabelText('实际交付名称')).toBeNull())
     expect(serializeDraft(onDocument.mock.calls[0][0])).toBe('- 参与需求梳理，支持评审。')
     expect(screen.getByRole('button', {name: '撤销移除'})).toBeTruthy()

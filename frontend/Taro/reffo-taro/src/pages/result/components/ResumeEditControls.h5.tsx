@@ -55,14 +55,15 @@ export function ResumeEditField({editor, inputRef, label, description, placehold
   />
 }
 
-export function ResumeEditActions({editor, saveLabel, onSave}: {
+export function ResumeEditActions({editor, saveLabel, saveDisabled = false, onSave}: {
   editor: ResumeCompletionEditor
   saveLabel: string
+  saveDisabled?: boolean
   onSave: () => void
 }) {
   const label = editor.saving ? '保存中…' : saveLabel
   return <span className='reffo-completion__edit-controls'>
-    <button type='button' className='reffo-completion__edit-button' aria-label={label} title={label} disabled={editor.saving} onClick={onSave}>
+    <button type='button' className='reffo-completion__edit-button' aria-label={label} title={label} disabled={editor.saving || saveDisabled} onClick={onSave}>
       <img src={saveIcon} alt='' />
     </button>
     <button type='button' className='reffo-completion__edit-button' aria-label='取消' title='取消' disabled={editor.saving} onClick={() => void editor.cancel()}>

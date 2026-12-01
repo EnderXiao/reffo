@@ -10,8 +10,9 @@ export function CompletionGap({gap, editor, required = false}: {gap: GapField; e
   const hint = renderCompletionHint(gap)
   const editing = editor.active?.kind === 'gap' && editor.active.id === gap.gapId
   const identity = gap.template === 'identity_name'
-  const canOmitOnEmpty = !identity && !required
-  const save = () => void editor.save(canOmitOnEmpty && !normalizeGapValue(editor.active?.draft ?? '') ? 'omit' : 'fill')
+  const canClearOptionalField = !identity && !required && editor.active?.openedEmpty === false
+  const save = () => void editor.save(canClearOptionalField && !normalizeGapValue(editor.active?.draft ?? '') ? 'omit' : 'fill')
+  const omitLabel = identity ? '暂不填写，下载省略姓名' : required ? '不补充，下载时省略关联结果' : '不补充，移除此分句'
   if (gap.fill.state === 'omitted' && !editing && !required) return null
 
   return <>
@@ -20,15 +21,16 @@ export function CompletionGap({gap, editor, required = false}: {gap: GapField; e
       <span className='reffo-completion__gap-editor' role='group' aria-label={`填写${gap.label}`}>
         <span id={helpId} className='reffo-completion__gap-hint'>{hint}</span>
         <span className='reffo-completion__edit-surface'>
-          <ResumeEditField editor={editor} inputRef={inputRef} label={gap.label} description={canOmitOnEmpty ? `${helpId} ${omissionId}` : helpId}
+          <ResumeEditField editor={editor} inputRef={inputRef} label={gap.label}
+            description={canClearOptionalField ? `${helpId} ${omissionId}` : helpId}
             placeholder={gap.label} submitOnEnter onSave={save} />
           {editor.error && <span className='reffo-completion__error' role='alert'>{editor.error}</span>}
           <span className='reffo-completion__edit-footer'>
-            {canOmitOnEmpty
+            {canClearOptionalField
               ? <span id={omissionId} className='reffo-completion__omit-note'>留空保存将移除此分句</span>
               : <button type='button' className='reffo-completion__omit-action' disabled={editor.saving}
-                  onClick={() => void editor.save('omit')}>{identity ? '暂不填写，下载省略姓名' : '不补充，下载时省略关联结果'}</button>}
-            <ResumeEditActions editor={editor} saveLabel='保存' onSave={save} />
+                  onClick={() => void editor.save('omit')}>{omitLabel}</button>}
+            <ResumeEditActions editor={editor} saveLabel='保存' saveDisabled={editor.gapSaveDisabled} onSave={save} />
           </span>
         </span>
       </span>

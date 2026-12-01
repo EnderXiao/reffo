@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from 'react'
 import {
   applyCompletionCommand,
   beginRowEdit,
+  normalizeGapValue,
   reconcileRowEdit,
   replayCompletionOperation,
   serializeDraft,
@@ -22,6 +23,7 @@ type ActiveEditor = {
   id: string
   draft: string
   base: ResumeCompletionDocument
+  openedEmpty?: boolean
   row?: CompletionRowEditSession
 }
 
@@ -56,6 +58,7 @@ export function useResumeCompletionEditor(
   const composingRef = useRef(false)
   const currentRef = useRef(document)
   currentRef.current = document
+  const gapSaveDisabled = active?.kind === 'gap' && active.openedEmpty && !normalizeGapValue(active.draft)
 
   useEffect(() => {
     onActiveChange?.(active !== null || saving)
@@ -75,7 +78,8 @@ export function useResumeCompletionEditor(
     setError('')
     setNotice('')
     pendingRef.current = null
-    setActive({kind: 'gap', id: gap.gapId, draft: gap.fill.state === 'filled' ? gap.fill.value : '', base: document})
+    setActive({kind: 'gap', id: gap.gapId, draft: gap.fill.state === 'filled' ? gap.fill.value : '',
+      base: document, openedEmpty: gap.fill.state !== 'filled'})
   }
 
   const openRow = (blockId: string) => {
@@ -104,6 +108,7 @@ export function useResumeCompletionEditor(
 
   const save = async (operation: 'fill' | 'omit' = 'fill') => {
     if (!active || saveLockRef.current || composingRef.current) return
+    if (operation === 'fill' && gapSaveDisabled) return
     saveLockRef.current = true
     setSaving(true)
     setError('')
@@ -271,7 +276,7 @@ export function useResumeCompletionEditor(
 
   return {
     active, saving, error, notice, undo,
-    openGap, openRow, save, cancel, restore, resolveClaim,
+    openGap, openRow, save, cancel, restore, resolveClaim, gapSaveDisabled,
     setDraft: (draft: string) => setActive(current => current ? {...current, draft} : current),
     setComposing: (value: boolean) => { composingRef.current = value },
   }
