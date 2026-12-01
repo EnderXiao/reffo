@@ -12,6 +12,7 @@ export interface RequirementAnalysisItem {
 export interface RequirementAnalysis {
   version: 'job-requirement-analysis-v1'
   portrait: RequirementAnalysisItem | null
+  portraitStatus?: 'provided' | 'recovered' | 'insufficient_job' | 'legacy_basis_missing'
   tasks: RequirementAnalysisItem[]
   outcomes: RequirementAnalysisItem[]
   successConditions: RequirementAnalysisItem[]

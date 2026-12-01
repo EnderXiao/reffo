@@ -11,6 +11,30 @@ import { V5WorkflowBlockedError } from '@/v5/errors'
 
 const uncachedStages: ConstructorParameters<typeof V5SingleStepAdapter>[3] = {resolve: async input => ({value: await input.compute({timeoutMs:205000,signal:new AbortController().signal}), cacheStatus: 'disabled'})}
 
+test('old matching cache hits repair presentation without another model call or mutation', async () => {
+  const fixture = createSingleStepFixture()
+  let oldMatching: unknown
+  const cache: ConstructorParameters<typeof V5SingleStepAdapter>[3] = {resolve: async input => {
+    if (input.stage === 'matching' && oldMatching && input.validate(oldMatching)) return {value: await oldMatching, cacheStatus: 'hit'}
+    const value = await input.compute({timeoutMs: 205000, signal: new AbortController().signal})
+    if (input.stage === 'matching') oldMatching = {...value as object,
+      requirementAnalysis: {...(value as {requirementAnalysis?: object}).requirementAnalysis, portrait: null, portraitStatus: undefined}}
+    return {value, cacheStatus: 'miss'}
+  }}
+  const adapter = new V5SingleStepAdapter(new V5CheckpointRepository('portrait-cache', new MemoryCheckpointStorage()),
+    fixture.createWorkflow, new V5AnalysisCacheRepository(new MemoryAnalysisCacheStorage()), cache)
+  const analyzed = await adapter.analyze(FIXTURE_RESUME, 'portrait-owner')
+  const fresh = await adapter.match(analyzed.data.structured_resume, FIXTURE_JD, 'portrait-owner')
+  const callCount = fixture.versions.length
+  const cachedBefore = structuredClone(oldMatching)
+  const hit = await adapter.match(analyzed.data.structured_resume, FIXTURE_JD, 'portrait-owner')
+  expect(hit.data.requirement_analysis).toEqual(fresh.data.requirement_analysis)
+  expect(hit.data.requirement_analysis?.portraitStatus).toBe('recovered')
+  expect(hit.data.match_score).toBe(fresh.data.match_score)
+  expect(fixture.versions).toHaveLength(callCount)
+  expect(oldMatching).toEqual(cachedBefore)
+})
+
 test('single-stage workflows use the remaining coordinator budget and its cancellation signal',async()=>{
   const controller=new AbortController(),fixture=createSingleStepFixture(),received:Array<{timeoutMs:number|undefined;signal:AbortSignal|undefined}>=[]
   const adapter=new V5SingleStepAdapter(new V5CheckpointRepository('remaining-budget',new MemoryCheckpointStorage()),()=>{

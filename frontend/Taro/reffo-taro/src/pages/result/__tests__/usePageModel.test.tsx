@@ -27,6 +27,7 @@ import {hasStaleStrategyReview} from '../model/analysisPresentation'
 import {applyCompletionCommand, createCompletionDocument, serializeDraft} from '@/shared/resume-completion'
 import {completionFixture, completionResult} from './completionFixture'
 import {historyCompletionBaseline} from '../model/completionSession'
+import {requirementAnalysisFixture} from '@/utils/__tests__/fixtures/requirement-analysis'
 import {savePendingLandingHistory} from '@/utils/pending-landing-data'
 
 let mockResultId: string | null = null
@@ -802,6 +803,7 @@ describe('Result usePageModel workspace generation state', () => {
 
   test('历史页刷新恢复同记录较新的会话稿，历史仍显示未保存', async () => {
     const baseResult = completionResult()
+    baseResult.matching = {...baseResult.matching, requirement_analysis: {...requirementAnalysisFixture, portraitStatus: 'recovered'}}
     const history: ResumeHistory = {id: 'history-cloze', position: '产品经理', company: '测试公司', name: '测试用户',
       createdAt: '2026-11-10', qualityScore: 80, matchScore: 80, tags: [], resumeContent: '# 源简历', jdContent: '岗位职责',
       optimizedContent: baseResult.optimized.optimized_resume, processResult: baseResult}
@@ -816,8 +818,27 @@ describe('Result usePageModel workspace generation state', () => {
     const {result} = renderHook(() => usePageModel())
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.result?.optimized.completion_document).toEqual(change.document)
+    expect(result.current.result?.matching.requirement_analysis).toEqual(baseResult.matching.requirement_analysis)
     expect(result.current.saved).toBe(false)
     expect(result.current.recoveryConflict).toBe(false)
+  })
+
+  test('从最近会话重开已保存结果时升级远端画像，仍为已保存', async () => {
+    const baseResult = completionResult()
+    const remoteResult = {...baseResult, matching: {...baseResult.matching,
+      requirement_analysis: {...requirementAnalysisFixture, portraitStatus: 'recovered' as const}}}
+    const history: ResumeHistory = {id: 'portrait-history', position: '产品经理', company: '测试公司', name: '测试用户',
+      createdAt: '2026-11-10', qualityScore: 80, matchScore: 80, tags: [], resumeContent: '# 源简历', jdContent: '岗位职责',
+      optimizedContent: baseResult.optimized.optimized_resume, processResult: remoteResult}
+    const session: LatestResultSession = {...createSession(), result: baseResult, originHistoryId: history.id,
+      baseHistorySnapshot: historyCompletionBaseline(history), progress: {analysis: 'done', matching: 'done', optimized: 'done', interview: 'done'}}
+    jest.spyOn(useHistoryStore.getState(), 'loadHistory').mockResolvedValue(history)
+    jest.mocked(getLatestResultSession).mockResolvedValue(session)
+    const {result} = renderHook(() => usePageModel())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.result?.matching.requirement_analysis).toEqual(remoteResult.matching.requirement_analysis)
+    expect(result.current.result?.optimized.completion_document).toEqual(baseResult.optimized.completion_document)
+    expect(result.current.saved).toBe(true)
   })
 
   test('历史保存途中发生新编辑，旧保存成功不把新稿标成已保存', async () => {

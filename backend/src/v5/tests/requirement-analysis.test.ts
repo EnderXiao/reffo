@@ -55,7 +55,8 @@ describe('JD-only requirement analysis', () => {
   test('no portrait is compatible and unknowns do not fail existing generation', () => {
     const f = createTargetingFixture()
     const analysis = buildRequirementAnalysis(f.candidate, f.document)!
-    expect(analysis.portrait).toBeNull()
+    expect(analysis.portrait?.sourceQuotes).toContain('负责产品规划与数据分析')
+    expect(analysis.portraitStatus).toBe('recovered')
     const result = createV5ResultFixture()
     result.requirementAnalysis = analysis
     result.matchScore.score = 20

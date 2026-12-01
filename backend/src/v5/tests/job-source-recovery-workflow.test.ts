@@ -43,6 +43,28 @@ function createRecoveryWorkflow(firstOutput: string) {
 
 const jobInput = {resumeMarkdown: FIXTURE_RESUME, jobDescription: FIXTURE_JD}
 
+test('composite qualification recovery still delivers a sourced portrait without changing matching inputs', async () => {
+  const extraction = await createSingleStepFixture().createWorkflow().extractResume({resumeMarkdown: FIXTURE_RESUME})
+  const candidate = createTargetingFixture().candidate
+  const quote = '本科及以上学历，3年及以上产品经理相关经验；有离岸交付或美国客户项目经验者优先。'
+  candidate.requirementCandidates.push({...candidate.requirementCandidates[0], requirementLocalId: 'compound', sourceBlockId: 'B0004',
+    verbatimText: quote, normalizedRequirement: quote, blockRelativeSpan: {start: 0, end: quote.length}, category: 'experience'})
+  candidate.coverageClaim.mappedSourceBlockIds.push('B0004')
+  candidate.jobSuccessProfile.requirements.push({requirementLocalId: 'compound', condition: 'unclear', sourceQuote: quote})
+  const {workflow, stages, matchInputs} = createRecoveryWorkflow(JSON.stringify(candidate))
+  const result = await workflow.matchResume({...jobInput, jobDescription: `${FIXTURE_JD}\n${quote}`}, extraction)
+  expect(stages).toEqual(['p02', 'p03'])
+  expect(result.decisionDiagnostics?.stageResolutions).toContainEqual(expect.objectContaining({component: 'P02',
+    origin: 'deterministic_fallback', triggerIssueCodes: expect.arrayContaining(['JD_COMPOSITE_QUALIFICATION_UNSPLIT'])}))
+  expect(result.requirementAnalysis?.portraitStatus).toBe('recovered')
+  expect(result.requirementAnalysis?.portrait?.sourceQuotes).toEqual(['负责产品规划与数据分析'])
+  expect(JSON.stringify(matchInputs)).not.toContain('job:portrait:source')
+  if (!('jobSuccessProfile' in result.jobCandidate)) throw new Error('Expected targeted recovery')
+  expect(result.jobCandidate.jobSuccessProfile.tasks).toEqual([])
+  const projection = {...result, resumeEvidenceBundle: extraction.resumeEvidenceBundle}
+  expect(toMatchAnalysis(projection).match_score).toBe(toMatchAnalysis({...projection, requirementAnalysis: undefined}).match_score)
+})
+
 test('a valid P02 response keeps the verified matching path and score', async () => {
   const extraction = await createSingleStepFixture().createWorkflow().extractResume({resumeMarkdown: FIXTURE_RESUME})
   const {workflow, stages, matchInputs} = createRecoveryWorkflow(JSON.stringify(createTargetingFixture().candidate))

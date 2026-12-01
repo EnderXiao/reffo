@@ -67,7 +67,7 @@ describe('历史评分只读投影', () => {
     expect(toSummary(history).match_score).toBe(expected.score)
     const publicHistory = publicResumeHistory(history)
     expect(publicHistory.match_score).toBe(expected.score)
-    expect(processResult(publicHistory).matching).toEqual(matching)
+    expect(processResult(publicHistory).matching).toMatchObject(matching)
     expect(processResult(publicHistory)).not.toHaveProperty('server_interview_basis')
     expect(processResult(projected).optimized.completion_document).toBe(document)
     expect(projected.commit_ack).toBe(history.commit_ack)

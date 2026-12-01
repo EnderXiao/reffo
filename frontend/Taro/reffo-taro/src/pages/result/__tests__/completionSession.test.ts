@@ -1,8 +1,9 @@
 import {applyCompletionCommand, createPlainCompletionDocument} from '@/shared/resume-completion'
-import type {ResumeHistory} from '@/types'
+import type {ProcessResult, ResumeHistory} from '@/types'
 import type {LatestResultSession} from '@/utils/result-session'
 import {completionFixture, completionResult} from './completionFixture'
-import {historyCompletionBaseline, resolveHistorySession, sameCompletionState} from '../model/completionSession'
+import {historyCompletionBaseline, mergeHistoryRequirementAnalysis, resolveHistorySession, resultSnapshotKey, sameCompletionState} from '../model/completionSession'
+import {requirementAnalysisFixture} from '@/utils/__tests__/fixtures/requirement-analysis'
 
 function historyFixture(): ResumeHistory {
   const result = completionResult()
@@ -19,6 +20,18 @@ function editedSession(history: ResumeHistory): LatestResultSession {
 }
 
 describe('填写会话与历史恢复', () => {
+  test('只读画像升级保留填写稿、编辑日志和保存状态，且只应用于同一历史', () => {
+    const history = historyFixture()
+    const process = history.processResult as ProcessResult
+    process.matching.requirement_analysis = {...requirementAnalysisFixture, portraitStatus: 'recovered'}
+    const session = editedSession(history)
+    const upgraded = mergeHistoryRequirementAnalysis(session, history)
+    expect(upgraded.result.matching.requirement_analysis).toEqual(process.matching.requirement_analysis)
+    expect(upgraded.result.optimized).toBe(session.result.optimized)
+    expect(resultSnapshotKey(upgraded.result)).toBe(resultSnapshotKey(session.result))
+    expect(resolveHistorySession(history, process, upgraded)).toBe('session')
+    expect(mergeHistoryRequirementAnalysis(session, {...history, id: 'other'})).toBe(session)
+  })
   test('本地编辑只恢复到自己的历史，双方变化时保留冲突', () => {
     const history = historyFixture()
     const session = editedSession(history)

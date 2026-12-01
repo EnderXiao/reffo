@@ -39,7 +39,7 @@ import {
 import {useBackgroundGenerationStore} from '@/store/backgroundGenerationStore'
 import {upgradeInterviewPresentation} from './model/interviewReferences'
 import {mergeAuthoritativeReview} from './model/actionReviewState'
-import {historyCompletionBaseline, resolveHistorySession, resultSnapshotKey, sameCompletionState} from './model/completionSession'
+import {historyCompletionBaseline, mergeHistoryRequirementAnalysis, resolveHistorySession, resultSnapshotKey, sameCompletionState} from './model/completionSession'
 import {acknowledgeCompletionEdits, appendCompletionEdits, rebaseCompletionEdits} from './model/completionJournal'
 
 const DONE_PROGRESS: LatestResultSessionProgress = {
@@ -80,6 +80,7 @@ function normalizeInterviewResult(result: Partial<ProcessResult>) {
 }
 
 function projectManagedInterview(session: LatestResultSession, history: ResumeHistory): LatestResultSession {
+  session = mergeHistoryRequirementAnalysis(session, history)
   const job = history.interviewTask
   if (!job) return session
   const remote = history.processResult
@@ -668,10 +669,9 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
           baseHistorySnapshot: historyCompletionBaseline(history),
         }, history)
         const resolution = resolveHistorySession(history, processResult, localSession)
-        const upgradedLocal = localSession ? history.interviewTask
-          ? projectManagedInterview(localSession, history)
-          : {...localSession, result: upgradeInterviewPresentation(localSession.result, processResult)}
-          : null
+        const refreshedLocal = localSession ? projectManagedInterview(localSession, history) : null
+        const upgradedLocal = refreshedLocal && !history.interviewTask
+          ? {...refreshedLocal, result: upgradeInterviewPresentation(refreshedLocal.result, processResult)} : refreshedLocal
         const resolvedSession = resolution === 'session' && upgradedLocal ? upgradedLocal : historySession
         recoveryRef.current = resolution === 'conflict' && localSession
           ? {history: historySession, session: upgradedLocal!} : null
@@ -718,9 +718,10 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
           try {
             const history = await loadOwnedHistory(session.originHistoryId)
             if (epoch !== pageEpochRef.current) return
-            if (history?.interviewTask) session = projectManagedInterview(session, history)
-            else if (history?.processResult) session = {...session, result: upgradeInterviewPresentation(session.result, history.processResult)}
-            else historyUnavailable = true
+            if (history?.processResult) {
+              session = projectManagedInterview(session, history)
+              if (!history.interviewTask) session = {...session, result: upgradeInterviewPresentation(session.result, history.processResult)}
+            } else historyUnavailable = true
           } catch {
             historyUnavailable = true
           }

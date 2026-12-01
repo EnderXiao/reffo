@@ -19,7 +19,6 @@ import {resolveResumeGrade} from '@/utils/score-grade'
 import {feedback} from '@/utils/feedback'
 import {ResumePanel} from './components/ResumePanel.h5'
 import type {CompletionCommit} from './model/useResumeCompletionEditor'
-import {normalizeRequirementAnalysis} from '@/utils/requirement-analysis'
 import {RequirementAnalysisPanel} from './components/RequirementAnalysis.h5'
 import type {ResultPageViewModel, ResultRetryStageKey} from './usePageModel'
 import {buildInterviewPreparationView, buildInterviewStoryViewItems, interviewNeedsRefresh, interviewPresentation, interviewSourceHeading} from './model/interviewReferences'
@@ -333,8 +332,9 @@ function AnalysisDetail({label, value, quote = false}: {label: string; value: st
   )
 }
 
-function AnalysisPanel({result, onLocateReference}: {
+function AnalysisPanel({result, matchingComplete, onLocateReference}: {
   result: ProcessResult
+  matchingComplete: boolean
   onLocateReference: (reference: ResumeReference) => void
 }) {
   const [allGaps, setAllGaps] = useState(false)
@@ -348,7 +348,6 @@ function AnalysisPanel({result, onLocateReference}: {
   const strategyGroups = buildOptimizationStrategyGroups(result, strategies)
   const visibleGroups = strategyGroups.slice(0, 3)
   const staleReview = hasStaleStrategyReview(result)
-  const hasPortrait = Boolean(normalizeRequirementAnalysis(result.matching.requirement_analysis)?.portrait?.text)
 
   return (
     <View className='reffo-result__panel'>
@@ -358,7 +357,7 @@ function AnalysisPanel({result, onLocateReference}: {
       </View>
       {result.matching.match_score == null && <p className='reffo-result__analysis-caption' role='status'>{matchScoreExplanation(result.matching.score_status ?? 'legacy_basis_missing')}</p>}
 
-      {hasPortrait && <div className='reffo-result__portrait'>
+      {matchingComplete && <div className='reffo-result__portrait'>
         <RequirementAnalysisPanel value={result.matching.requirement_analysis} />
       </div>}
 
@@ -576,6 +575,7 @@ function InterviewPanel({
 
 function ResultContent({
   stage,
+  matchingComplete,
   result,
   resumeContent,
   jdContent,
@@ -592,6 +592,7 @@ function ResultContent({
   retryCompletionSave,
 }: {
   stage: ResultStageKey
+  matchingComplete: boolean
   result: ProcessResult
   resumeContent: string
   jdContent: string
@@ -607,7 +608,7 @@ function ResultContent({
   prepareDownload?: ResultPageViewModel['prepareDownload']
   retryCompletionSave?: ResultPageViewModel['retryCompletionSave']
 }) {
-  if (stage === 'analysis') return <AnalysisPanel result={result} onLocateReference={onLocateReference} />
+  if (stage === 'analysis') return <AnalysisPanel result={result} matchingComplete={matchingComplete} onLocateReference={onLocateReference} />
   if (stage === 'resume') {
     return (
       <ResumePanel
@@ -1496,6 +1497,7 @@ export default function PageView({
                       )}
                     >
                       <ResultContent
+                        matchingComplete={progress.matching === 'done'}
                         stage={RESULT_STAGES[stageTransition.fromIndex]?.key ?? activeStage.key}
                         result={result}
                         resumeContent={resumeContent}
@@ -1521,6 +1523,7 @@ export default function PageView({
                       )}
                     >
                       <ResultContent
+                        matchingComplete={progress.matching === 'done'}
                         stage={RESULT_STAGES[stageTransition.toIndex]?.key ?? activeStage.key}
                         result={result}
                         resumeContent={resumeContent}
@@ -1544,6 +1547,7 @@ export default function PageView({
                     className='reffo-result__stage-panel reffo-result__stage-panel--stable'
                   >
                     <ResultContent
+                      matchingComplete={progress.matching === 'done'}
                       stage={activeStage.key}
                       result={result}
                       resumeContent={resumeContent}

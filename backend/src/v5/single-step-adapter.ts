@@ -20,6 +20,7 @@ import {validateCompletionDocument, isCompletionV4, serializeDraft} from '@/shar
 import { createTrustedResumeExtractionCache } from '@/v5/resume-extraction-cache'
 import { V5ResumeOptimizationWorkflow, type V5MatchingCheckpoint } from '@/v5/main/workflow'
 import { toResumeAnalysis, toMatchAnalysis, toLegacyMvpProcessResponse, toInterviewPreparation } from '@/v5/main/compatibility'
+import {resolveRequirementAnalysis} from '@/job-analysis/portrait'
 import {isV5ProductDeliverable} from '@/v5/delivery-gate'
 import {V5WorkflowBlockedError} from '@/v5/errors'
 import { V5_WORKFLOW_VERSION, type V5ResumeExtractionResult, type V5WorkflowResult } from '@/v5/types'
@@ -256,7 +257,7 @@ export class V5SingleStepAdapter {
         && jobRequirementBundleSchema.safeParse((value as V5MatchingCheckpoint).jobRequirementBundle).success
         && resumeEvidenceBundleSchema.safeParse((value as V5MatchingCheckpoint).extraction?.resumeEvidenceBundle).success
         && (()=>{const {actionPlan,...analysis}=(value as V5MatchingCheckpoint).matchAnalysis as V5MatchingCheckpoint['matchAnalysis'] & {actionPlan?:ResumeActionPlan};return canonicalMatchAnalysisSchema.safeParse(analysis).success && (!actionPlan || !validateActionPlan(actionPlan).length)})()})
-    const result = cached.value
+    const result = {...cached.value, requirementAnalysis: resolveRequirementAnalysis(cached.value.requirementAnalysis, jd)}
     // Tokens are fresh request capabilities; cached artifacts never retain an old resume token.
     const budget = stored.budget
     const token = await this.repository.save(owner, {kind:'matching',resumeToken,checkpoint:result,
@@ -291,7 +292,8 @@ export class V5SingleStepAdapter {
         return result
       },
       validate:isReusableGenerationResult})
-    const result = cached.value
+    const result = {...cached.value, requirementAnalysis: resolveRequirementAnalysis(cached.value.requirementAnalysis,
+      stored.checkpoint.canonicalJobDocument.blocks.map(block => block.text).join('\n'))}
     assertGenerationDeliverable(result)
     const response = toLegacyMvpProcessResponse(result)
     const completionContext = reusableGenerated && stored.completionContext ? stored.completionContext

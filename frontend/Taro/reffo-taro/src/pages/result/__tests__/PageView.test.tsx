@@ -227,6 +227,15 @@ describe('结果页', () => {
     expect(within(strategy).queryByText('已落实')).toBeNull()
   })
 
+  test('已完成结果的画像缺失时保留板块并显示原因', () => {
+    const current: ProcessResult = {...result, matching: {...result.matching,
+      requirement_analysis: {...requirementAnalysisFixture, portrait: null, portraitStatus: 'insufficient_job'}}}
+    render(<PageView {...model} result={current} />)
+    const portrait = screen.getByRole('region', {name: '岗位理想候选人画像'})
+    expect(portrait.compareDocumentPosition(screen.getByText('差距分析')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(portrait).getByText('当前岗位描述未提供足够的核心职责，暂时无法形成候选人画像')).toBeTruthy()
+  })
+
   test('进入面试建议 tab 时仅渲染稳定原文引用，不展示全文JD', () => {
     const current: ProcessResult = {...result, interview: {...result.interview, story_recommendations: [{...result.interview.story_recommendations[0], source_references: [{evidence_id: 'e1', source_scope_id: 's1', source_quote: model.resumeContent, source_kind: 'source_resume'}]}]}}
     render(<PageView {...model} result={current} />)

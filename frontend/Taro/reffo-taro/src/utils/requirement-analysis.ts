@@ -33,6 +33,8 @@ export function normalizeRequirementAnalysis(value: unknown): RequirementAnalysi
   }) : []
   return {
     version: 'job-requirement-analysis-v1', portrait: item(input.portrait),
+    ...(['provided', 'recovered', 'insufficient_job', 'legacy_basis_missing'].includes(String(input.portraitStatus))
+      ? {portraitStatus: input.portraitStatus as RequirementAnalysis['portraitStatus']} : {}),
     tasks: items(input.tasks), outcomes: items(input.outcomes), successConditions: items(input.successConditions),
     attributes: items(input.attributes), externalRequirements: items(input.externalRequirements),
     unknowns: strings(input.unknowns).slice(0, 20), conflicts: items(input.conflicts),

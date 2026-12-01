@@ -1,5 +1,13 @@
 import type {OptimizedResume, ProcessResult, ResumeHistory} from '@/types'
 import type {LatestResultSession} from '@/utils/result-session'
+import {normalizeRequirementAnalysis} from '@/utils/requirement-analysis'
+
+export function mergeHistoryRequirementAnalysis(session: LatestResultSession, history: ResumeHistory): LatestResultSession {
+  if (session.originHistoryId !== history.id) return session
+  const analysis = normalizeRequirementAnalysis(history.processResult?.matching?.requirement_analysis)
+  if (!analysis) return session
+  return {...session, result: {...session.result, matching: {...session.result.matching, requirement_analysis: analysis}}}
+}
 
 export function historyCompletionBaseline(history: ResumeHistory): NonNullable<LatestResultSession['baseHistorySnapshot']> {
   return {
@@ -22,7 +30,8 @@ export function sameCompletionState(
 export function resultSnapshotKey(result: ProcessResult) {
   const {completion_edit: _pending, action_review: _review, change_manifest: _manifest, identity_state: _identity,
     delivery_state: _delivery, changes_summary: _summary, ...optimized} = result.optimized ?? {}
-  return JSON.stringify({...result, optimized})
+  const {requirement_analysis: _readOnlyAnalysis, ...matching} = result.matching ?? {}
+  return JSON.stringify({...result, matching, optimized})
 }
 
 export function resolveHistorySession(
