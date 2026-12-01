@@ -7,7 +7,8 @@ import { V5WorkflowBlockedError } from '@/v5/errors'
 import { compileV5Prompt, V5PromptBudgetError } from '@/v5/prompt-compiler'
 import {MatchingResourceBudget, MATCHING_STEP_TIMEOUT_MS} from './matching-budget'
 
-type FitPayload = { jobTargetingPolicy: string; jobSuccessProfile: unknown; targets: JobTarget[]; resumeContext: unknown }
+type FitPayload = { jobTargetingPolicy: string; jobSuccessProfile: unknown; targets: JobTarget[]; resumeContext: unknown;
+  jobExtractionMode?: 'source_recovery' }
 type Envelope = (payload: unknown) => unknown
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -85,7 +86,8 @@ export async function repairJobFitMap(input: {
       instruction: '旧稿结构无效或超出修复预算。仅依据本次目标原文和完整源证据重新判断，不沿用旧状态或补造事实。'}
       : scoped?.currentOutput ?? {contractVersion: 'job-fit-map-v2',
         links: plan.links.filter(link => record(link) && ids.has(String(link.targetId))), narratives: [], questions: []}
-    return input.envelope({originalEnvelope: input.envelope({...input.payload,
+    return input.envelope({originalEnvelope: input.envelope({jobTargetingPolicy: input.payload.jobTargetingPolicy,
+      resumeContext: input.payload.resumeContext, ...(input.payload.jobExtractionMode ? {jobExtractionMode: input.payload.jobExtractionMode} : {}),
       jobSuccessProfile: {assessmentScope: 'exact_target_quotes_only'}, targets,
       repairScope: {mode: 'target_links_only', targetIds: targets.map(target => target.id)}, sourceBoundaries}), currentOutput,
       validationIssues: issues})

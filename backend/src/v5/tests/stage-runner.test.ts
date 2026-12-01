@@ -7,6 +7,31 @@ import { runV5StructuredStage, V5ProviderCallError } from '@/v5/stage-runner'
 import { V5_SCHEMA_VERSION, type BlindABEvaluation } from '@/v5/types'
 
 describe('v5 structured stage transport completion', () => {
+  test('preserves JSON string content while handling a fenced response with a trailing comma', async () => {
+    const quote = '保留 A,]B、C, }D 和 "引用"'
+    const valid = JSON.stringify({verbatimText: quote})
+    for (const content of [valid, `\u0060\u0060\u0060json\n${valid.slice(0, -1)},}\n\u0060\u0060\u0060`]) {
+      const provider: LlmProvider = {complete: async () => ({provider: 'fake', model: 'fixture', content,
+        finishReason: 'stop', latencyMs: 1})}
+      // The arbitrary fixture schema is intentionally invalid so the test can inspect the parsed transport.
+      await expect(runV5StructuredStage({component: 'P03', envelope: {payload: {}}, options: {provider}}))
+        .rejects.toMatchObject({code: 'V5_SCHEMA_VALIDATION_FAILED', unsafeOutput: {verbatimText: quote}})
+    }
+  })
+
+  test('rejects ambiguous or incomplete JSON without retry when the caller has a source fallback', async () => {
+    let calls = 0
+    for (const content of ['prefix {"a": 1}', '{"a": 1}{"b": 2}', '{"a": [,]}']) {
+      const provider: LlmProvider = {complete: async () => {
+        calls += 1
+        return {provider: 'fake', model: 'fixture', content, finishReason: 'stop', latencyMs: 1}
+      }}
+      await expect(runV5StructuredStage({component: 'P02', envelope: {payload: {}},
+        options: {provider, recoverMalformedOutput: false}})).rejects.toMatchObject({code: 'V5_JSON_PARSE_FAILED'})
+    }
+    expect(calls).toBe(3)
+  })
+
   test('does not continue an empty truncated response even when the provider reports reasoning usage', async () => {
     let calls = 0
     const provider: LlmProvider = {complete: async () => {

@@ -41,6 +41,9 @@ export function generationJobFailure(error: unknown, stage: GenerationJobStage, 
     action = retryable ? 'retry_preserved_checkpoint' : 'inspect_provider_configuration'
     message = retryable ? '模型服务暂时不可用，已完成的步骤已保留，请稍后重试。'
       : '模型服务请求未完成，已停止生成。需要检查服务配置后再生成。'
+  } else if (code === 'V5_JOB_SOURCE_UNREADABLE') {
+    message = '未读取到可用的岗位描述，请补充 JD 文本后再生成。'
+    action = 'provide_job_description'
   } else if (workflowError?.state === 'blocked_fact_validation' || workflowError?.state === 'blocked_input_validation'
     || code === 'V5_SCHEMA_VALIDATION_FAILED') {
     message = `${stageNames[stage]}结果未通过完整性或准确性检查，已停止后续生成。请保留当前材料，待服务修复后再生成。`

@@ -46,15 +46,29 @@ test('source delivery and validation skills survive alongside the fixed named sk
 
 test('targeted matching loads a single contract and retains the default legacy prompt separately', () => {
   const targeted = compileV5Prompt({ component:'P03',envelope:{payload:{jobTargetingPolicy:'job-targeted-v1'}} })
-  expect(targeted.promptVersion).toBe('5.1.0-p03-job-fit-map-r17')
+  expect(targeted.promptVersion).toBe('5.1.0-p03-job-fit-map-r18')
   expect(targeted.manifest.promptFilePath).toBe('prompts/P03-targeted.md')
   expect(targeted.messages[0].content).not.toContain('下方为兼容规则')
   expect(targeted.messages[0].content).not.toContain('每个适用 RequirementAtom 必须且只能进入')
   expect(compileV5Prompt({component:'P03',envelope:{payload:{source:{jobTargetingPolicy:'job-targeted-v1'}}}}).promptVersion)
     .toBe('5.1.0-p03-job-fit-map-r5')
   const repair = compileV5Prompt({component:'P03R',envelope:{payload:{originalEnvelope:{payload:{jobTargetingPolicy:'job-targeted-v1'}}}}})
-  expect(repair.promptVersion).toBe('5.1.0-p03r-job-fit-map-repair-r18')
+  expect(repair.promptVersion).toBe('5.1.0-p03r-job-fit-map-repair-r19')
   expect(repair.maxOutputTokens).toBe(targeted.maxOutputTokens)
+})
+
+test('source recovery keeps job text in the payload and instructs targeted matching to preserve its conditions', () => {
+  const text = '科研或工程项目经验优先。'
+  const payload = {jobTargetingPolicy: 'job-targeted-v2', jobExtractionMode: 'source_recovery',
+    canonicalJobDocument: {blocks: [{sourceBlockId: 'B0001', text}]}}
+  const targeted = compileV5Prompt({component: 'P03', envelope: {payload}})
+  const repair = compileV5Prompt({component: 'P03R', envelope: {payload: {originalEnvelope: {payload}}}})
+  for (const compiled of [targeted, repair]) {
+    expect(compiled.messages[0].content).toContain('jobExtractionMode 为 source_recovery')
+    expect(compiled.messages[0].content).toContain('任选关系')
+    expect(compiled.messages[0].content).not.toContain(text)
+    expect(compiled.messages[1].content).toContain(text)
+  }
 })
 
 function fixture() {

@@ -34,6 +34,8 @@ export function createSingleStepFixture(options: { inlineGap?: boolean } = {}) {
         unprovenAspects: [{text: '目标业务环境', reason: '尚未提供相同业务环境的实践。'}],
         roleBoundary: '团队参与。', supportRelation: 'domain_transfer',
       })), narratives: [], questions: [] }
+    } else if (version.includes('-p04-')) {
+      value = {schemaVersion: '5.0.0', selectedProfileId: 'conservative', selectedPolicyId: 'conservative', confidence: 'low', basis: []}
     } else if (version === '5.7.0-p06c-entry-routed-v6-r11') {
       expect(input.onContentDelta).toBeFunction()
       expect(input.maxOutputTokens).toBe(7200)

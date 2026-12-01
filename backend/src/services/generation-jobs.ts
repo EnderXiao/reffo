@@ -80,7 +80,7 @@ export function jobHistory(
     server_generated: true,
     id: `JD-${job.id}`, company: summary.company, position: summary.position,
     name: analysis.structured_resume.personal_info.name || '候选人', created_at: job.created_at,
-    quality_score: analysis.quality_score, match_score: matching?.match_score ?? 0,
+    quality_score: analysis.quality_score, match_score: matching ? matching.match_score : 0,
     tags: (matching?.skill_match.matched ?? []).slice(0, 3), resume_content: input.resume_markdown,
     jd_content: input.jd_text, optimized_content: optimized?.optimized_resume ?? '',
     optimization_suggestions: matching?.optimization_suggestions ?? [], changes_summary: optimized?.changes_summary ?? [],

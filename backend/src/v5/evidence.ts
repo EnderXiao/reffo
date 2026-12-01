@@ -16,6 +16,7 @@ import { assessResumeDocumentQuality } from '@/v5/resume-quality-assessment'
 import { preserveSourceTimeline } from '@/v5/source-structure'
 import { deriveRequirementSemantics, importanceForSemantics } from '@/v5/targeting/requirement-semantics'
 import { inspectRequirementSemanticCoverage } from '@/v5/targeting/requirement-coverage'
+import { ADVISORY_JOB_SOURCE_ID_PREFIX } from '@/v5/targeting/job-source-recovery'
 import {
   readResumeExtractionScopePlan,
   resumeExtractionFactCandidateLimit,
@@ -1436,9 +1437,15 @@ export function buildResumeEvidenceBundle(
   })
 }
 
+interface JobExtractionValidationOptions {
+  /** Only for a source-backed fallback assembled by the server. */
+  sourceRecovery?: boolean
+}
+
 export function validateJobExtractionCandidate(
   document: CanonicalSourceDocument,
-  candidate: JobExtractionCandidate
+  candidate: JobExtractionCandidate,
+  options?: JobExtractionValidationOptions,
 ): ValidationResult<JobExtractionCandidate> {
   const issues: ValidationIssue[] = []
   const blocks = new Map(document.blocks.map(block => [block.sourceBlockId, block]))
@@ -1573,7 +1580,10 @@ export function validateJobExtractionCandidate(
     }))
   }
 
-  issues.push(...inspectRequirementSemanticCoverage(document, candidate))
+  const semanticCoverageIssues = inspectRequirementSemanticCoverage(document, candidate)
+  issues.push(...(options?.sourceRecovery
+    ? semanticCoverageIssues.map(issue => ({...issue, severity: 'warning' as const}))
+    : semanticCoverageIssues))
 
   for (const [index, context] of candidate.sourcedContextCandidates.entries()) {
     try {
@@ -1724,9 +1734,10 @@ export function validateJobExtractionCandidate(
 
 export function buildJobRequirementBundle(
   document: CanonicalSourceDocument,
-  candidate: JobExtractionCandidate
+  candidate: JobExtractionCandidate,
+  options?: JobExtractionValidationOptions,
 ): JobRequirementBundle {
-  const validation = validateJobExtractionCandidate(document, candidate)
+  const validation = validateJobExtractionCandidate(document, candidate, options)
   if (!validation.passed) throw new V5EvidenceValidationError('V02_JOB_EXTRACTION_FAILED', validation.issues)
   candidate = validation.value ?? candidate
   const blocks = new Map(document.blocks.map(block => [block.sourceBlockId, block]))
@@ -1740,6 +1751,14 @@ export function buildJobRequirementBundle(
     const facetKey = `${requirement.category}:${requirement.normalizedRequirement.normalize('NFKC').toLowerCase().replace(/\s+/gu, '')}`
     const requirementId = stableId('req', [document.sha256, requirement.sourceBlockId, sourceSpan.start, sourceSpan.end, facetKey])
     const semantics = deriveRequirementSemantics(document, requirement)
+    if (options?.sourceRecovery && requirement.requirementLocalId.startsWith(ADVISORY_JOB_SOURCE_ID_PREFIX)) {
+      // A recovered fragment guides evidence selection without establishing a hiring gate.
+      if (semantics.condition !== 'preferred') semantics.condition = 'unclear'
+      semantics.requiredOwnership = null
+      semantics.domainConstraint = null
+      semantics.minimumYears = null
+      semantics.preferredRange = null
+    }
     localToRequirement.set(requirement.requirementLocalId, requirementId)
     return {
       requirementId,

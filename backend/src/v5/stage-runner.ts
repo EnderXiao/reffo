@@ -25,6 +25,7 @@ export interface V5StageRunOptions {
   onContentDelta?: (text: string) => void
   maxProviderAttempts?: number
   maxProviderModels?: number
+  recoverMalformedOutput?: boolean
 }
 
 export interface V5StageRunResult<T> {
@@ -41,14 +42,21 @@ export interface V5StageOutputAudit {
   normalizationChanges: string[]
 }
 
-function deterministicJsonCleanup(content: string) {
+function parseStructuredJson(content: string): {text: string; value: unknown} {
+  try {
+    return {text: content, value: JSON.parse(content)}
+  } catch {
+    // Only a complete Markdown wrapper and separators outside strings can be removed.
+  }
   let cleaned = content.trim().replace(/^\uFEFF/, '')
   const fenced = cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
   if (fenced) cleaned = fenced[1].trim()
-  const firstBrace = cleaned.indexOf('{')
-  const lastBrace = cleaned.lastIndexOf('}')
-  if (firstBrace > 0 && lastBrace > firstBrace) cleaned = cleaned.slice(firstBrace, lastBrace + 1)
-  return cleaned.replace(/,\s*([}\]])/g, '$1')
+  cleaned = cleaned.replace(/"(?:[^"\\]|\\[\s\S])*"|,\s*(?=[}\]])/gu, (token, offset: number, source: string) => {
+    if (token.startsWith('"')) return token
+    const previous = source.slice(0, offset).trimEnd().at(-1)
+    return previous && !'[{:,'.includes(previous) ? '' : token
+  })
+  return {text: cleaned, value: JSON.parse(cleaned)}
 }
 
 function summarizeZodIssues(error: z.ZodError) {
@@ -220,8 +228,7 @@ async function repairV5JsonOutput(input: {
       })
     }
 
-    const content = deterministicJsonCleanup(providerResult.content)
-    return { content, providerResult }
+    return {content: providerResult.content, providerResult}
   } catch (error) {
     if (!(error instanceof V5StructuredOutputError)) {
       await publishV5TransportRecoveryStatus({
@@ -289,6 +296,7 @@ export async function runV5StructuredStage<T>(input: {
       maxProviderModels: input.options?.maxProviderModels,
       })
       if (providerResult.finishReason !== 'length') break
+      if (input.options?.recoverMalformedOutput === false) break
       if (!providerResult.content.trim()) break
       if (attempt >= maxContinuations) break
       continuation += providerResult.content
@@ -306,12 +314,18 @@ export async function runV5StructuredStage<T>(input: {
       unsafeOutput: providerResult.content,
     })
   }
-  let cleaned = deterministicJsonCleanup(providerResult.content)
+  let cleaned = providerResult.content
   let parsed: unknown
   try {
-    parsed = JSON.parse(cleaned)
+    const json = parseStructuredJson(cleaned)
+    cleaned = json.text
+    parsed = json.value
   } catch (error) {
     const parseErrorMessage = error instanceof Error ? error.message : '未知错误'
+    if (input.options?.recoverMalformedOutput === false) {
+      throw new V5StructuredOutputError({code: 'V5_JSON_PARSE_FAILED', component: input.component,
+        message: `${input.component} 输出无法解析为 JSON`})
+    }
     const repaired = await repairV5JsonOutput({
       component: input.component,
       compiled,
@@ -328,7 +342,9 @@ export async function runV5StructuredStage<T>(input: {
     providerResult = repaired.providerResult
     cleaned = repaired.content
     try {
-      parsed = JSON.parse(cleaned)
+      const json = parseStructuredJson(cleaned)
+      cleaned = json.text
+      parsed = json.value
     } catch (repairError) {
       await publishV5TransportRecoveryStatus({
         component: input.component,

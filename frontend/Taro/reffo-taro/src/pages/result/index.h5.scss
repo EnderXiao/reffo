@@ -1075,7 +1075,12 @@ html[data-reffo-view-transition='forward'] .reffo-result--from-generation {
 }
 
 .reffo-result__analysis-detail-label {
-  margin-bottom: 5px;
+  display: block;
+  margin-bottom: 2px;
+  color: #626b74;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
 }
 
 .reffo-result__analysis-detail-value {
@@ -1509,8 +1514,7 @@ html[data-reffo-view-transition='forward'] .reffo-result--from-generation {
 }
 
 .reffo-result__story-source,
-.reffo-result__story-bullet,
-.reffo-result__analysis-detail-label {
+.reffo-result__story-bullet {
   display: block;
   color: #626b74;
   font-size: 14px;
