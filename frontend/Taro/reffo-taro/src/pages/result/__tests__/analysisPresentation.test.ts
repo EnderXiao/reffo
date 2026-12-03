@@ -43,7 +43,7 @@ function buildResult(): ProcessResult {
         relevant_experience: [],
         match_percentage: 80,
       },
-      weaknesses: ['岗位匹配摘要'],
+      weaknesses: ['客户需求澄清经历尚未具体说明'],
       weakness_details: [{
         id: 'G1',
         priority: 'high',
@@ -124,18 +124,18 @@ describe('analysis presentation', () => {
     const result = buildResult()
     const base = result.matching.weakness_details![0]
     result.matching.weakness_details = Array.from({length: 7}, (_, index) => ({
-      ...base, id: `G${index}`, priority: 'medium', is_required: index >= 3,
+      ...base, id: `G${index}`, jd_requirement: `负责用户研究方向${index}`, priority: 'medium', is_required: index >= 3,
     }))
     const gaps = buildGapViewItems(result, Infinity)
     expect(selectGapPreview(gaps).map(item => item.id)).toEqual(['G3', 'G4', 'G5', 'G6'])
-    expect(gaps.map(item => item.id)).toEqual(['G0', 'G1', 'G2', 'G3', 'G4', 'G5', 'G6'])
+    expect(gaps.map(item => item.id)).toEqual(['G3', 'G4', 'G5', 'G6', 'G0', 'G1', 'G2'])
     expect(selectGapPreview(gaps, Infinity)).toHaveLength(7)
   })
 
   test('旧记录的高优先项不折叠，明确非必要的普通高优先项仍可收起', () => {
     const result = buildResult()
     const base = result.matching.weakness_details![0]
-    result.matching.weakness_details = Array.from({length: 5}, (_, index) => ({...base, id: `G${index}`}))
+    result.matching.weakness_details = Array.from({length: 5}, (_, index) => ({...base, id: `G${index}`, jd_requirement: `负责用户研究方向${index}`}))
     expect(selectGapPreview(buildGapViewItems(result, Infinity))).toHaveLength(5)
     result.matching.weakness_details = result.matching.weakness_details.map(item => ({...item, is_required: false}))
     expect(selectGapPreview(buildGapViewItems(result, Infinity))).toHaveLength(3)
@@ -158,7 +158,7 @@ describe('analysis presentation', () => {
     result.matching.weakness_details = []
     result.matching.optimization_strategy_details = []
 
-    expect(buildGapViewItems(result)[0]?.title).toBe('岗位匹配摘要')
+    expect(buildGapViewItems(result)[0]?.title).toBe('客户需求澄清经历尚未具体说明')
     expect(buildOptimizationStrategyViewItems(result)[0]).toMatchObject({
       strategyPoint: '旧版策略摘要',
       structured: false,
@@ -295,4 +295,21 @@ test('精确保留用户补充引用，空引用和历史岗位ID不触发猜测
   expect(items[1].sourceReferences).toEqual([])
   expect(items[1].sourceGroups).toEqual([])
   expect(items[1].jdReferences).toEqual([])
+})
+
+test('用户策略精选具体编辑动作，内部保护动作保留在原计划中', () => {
+  const result = buildResult()
+  const common = {requirementIds: ['R1'], analysisGapIds: [], aspectIds: ['R1'], operation: 'express_supported_aspect' as const,
+    sourceScopeIds: ['scope'], evidenceIds: ['e1'], detailIds: [], expectedEffect: '回应用户研究要求',
+    successConditions: [{aspectId: 'R1', criterion: '呈现研究产出'}], protectedBoundaries: [], eligibility: 'executable' as const,
+    planningState: 'proposed' as const, intendedScopeIds: ['scope'], origin: 'matching' as const}
+  result.matching.action_plan = freezeActionPlan({planId: 'focused', sourceRevision: 'source', judgmentRevision: 'judgment', actions: [
+    {...common, actionId: 'strength', title: '已有问卷与访谈实践'},
+    {...common, actionId: 'edit', title: '前置访谈对象与研究发现', analysisGapIds: ['G1']},
+    {...common, actionId: 'internal', title: '隔离尚未证实的结果，保留安全行动', operation: 'isolate_claim', origin: 'source_rule'},
+  ]})
+  const items = buildOptimizationStrategyViewItems(result, Infinity)
+  expect(items.map(item => item.id)).toEqual(['strength', 'edit'])
+  expect(buildOptimizationStrategyGroups(result, items)[0].items[0].strategyPoint).toBe('前置访谈对象与研究发现')
+  expect(result.matching.action_plan.actions).toHaveLength(3)
 })

@@ -31,6 +31,48 @@ function context() {
 }
 
 describe('supported writing facts and contract', () => {
+  test.each([
+    '《交互研究》发表于设计学报，2024年。 https://example.test/article/99',
+    '[《交互研究》](https://example.test/article/99)发表于设计学报，2024年。',
+    '《交互研究》（https://example.test/article/99）发表于设计学报，2024年。',
+    '《交互研究》https://example.test/article/99发表于设计学报，2024年。',
+  ])('retains publication evidence without requesting a URL: %s', input => {
+    const publication = {...atom(input), claimType: 'publication' as const}
+    expect(buildWritingFact(publication)).toMatchObject({
+      text: '《交互研究》发表于设计学报，2024年。',
+      protectedNumbers: ['2024年'],
+      evidenceId: publication.evidenceId,
+    })
+    expect(publication.verbatimText).toBe(input)
+  })
+
+  test('publishes a citation while omitting an optional URL-only publication', () => {
+    const fixture = context()
+    const source = '《交互研究》发表于设计学报，2024年。'
+    const url = 'https://example.test/article/99'
+    const publication = {...atom(`${source} ${url}`), claimType: 'publication' as const, evidenceId: 'evidence_pub'}
+    const urlOnly = {...publication, evidenceId: 'evidence_pub_url', verbatimText: '链接：' + url + '。'}
+    fixture.resume.evidenceAtoms.push(publication, urlOnly)
+    fixture.plan.customizedEvidenceIds.push(publication.evidenceId, urlOnly.evidenceId)
+    fixture.policy.sectionOrder.push('publications')
+    const writingPlan = buildWritingPlan(fixture)
+    const slot = writingPlan.blueprint.slots.find(item => item.sectionKey === 'publications')!
+    expect(writingPlan.blueprint.slots.filter(item => item.sectionKey === 'publications')).toHaveLength(1)
+    expect(writingPlan.facts.find(fact => fact.evidenceId === publication.evidenceId)?.text).toBe(source)
+    const composition: P06CompositionOutput = {...fixture.composition,
+      blocks: [...fixture.composition.blocks, {slotId: slot.slotId, evidenceIds: [publication.evidenceId], text: source}],
+    }
+    const compiled = compileWritingArtifact({...fixture, writingPlan, composition})
+    const validate = (artifact: typeof compiled.artifact) => validateGeneratedResumeArtifact({
+      ...fixture, artifact, gateMode: 'relaxed_release', textPolicy: 'supported_writing_v1',
+    })
+    expect(validate(compiled.artifact).passed).toBe(true)
+    expect(compiled.artifact.markdown).toContain(source)
+    expect(compiled.artifact.markdown).not.toContain(url)
+    expect(validate({...compiled.artifact, markdown: compiled.artifact.markdown.replace(source, `${source} ${url}`)}).issues
+      .some(issue => issue.code === 'PII_POLICY_VIOLATION')).toBe(true)
+  })
+
   test('preserves a proven split metric among unrelated summary references', () => {
     const left = { ...atom('调研10+'), evidenceId: 'left', sourceBlockId: 'B0010', sourceSpan: {start: 100, end: 105} }
     const right = { ...left, evidenceId: 'right', sourceBlockId: 'B0011', verbatimText: '家门店并形成报告。', sourceSpan: {start: 106, end: 116} }

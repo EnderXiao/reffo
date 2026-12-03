@@ -19,9 +19,12 @@ import { V5WorkflowBlockedError } from '@/v5/errors'
 import type { ApiResponse, MvpProcessResponse } from '@/types'
 import {consumeResumeQuota, ensureResumeQuotaAvailable, ResumeQuotaError} from '@/services/resume-quota'
 import {resumeHistoryRepository} from '@/repositories/resume-history-repository'
+import {hasManagedInterview, projectManagedInterview, storedInterview} from '@/services/resume-interview-tasks'
+import type {InterviewSuggestions} from '@/types'
 import {historyDocumentRef, ResumeHistoryCommitError} from '@/services/resume-history-commit'
 import {saveCompletionBaseline} from '@/services/resume-completion-baseline'
 import {persistInputParseTrace} from '@/services/generation-input-trace'
+import {LandingRecommendationError} from '@/services/landing-recommendation'
 
 const parseReferences = {resume_parse_id: t.Optional(t.String({format: 'uuid'})), jd_parse_id: t.Optional(t.String({format: 'uuid'}))}
 async function traceSingleInput(body: {resume_parse_id?: string; jd_parse_id?: string}, stage: string, runId: unknown) {
@@ -87,6 +90,9 @@ export function buildMvpProcessErrorResponse(error: unknown) {
 }
 
 function singleStepFailure(error: unknown, code: string, message: string) {
+  if (error instanceof LandingRecommendationError) return {status: error.status, response: {success: false, error: {
+    code: error.code, message: error.message, details: {retryable: error.status >= 500},
+  }} satisfies ApiResponse<never>}
   if (code === 'GENERATE_FAILED' && error instanceof V5WorkflowBlockedError
     && error.issues.some(issue => issue.code === 'ENTRY_SET_INVALID')) {
     code = 'GENERATED_ENTRIES_INCOMPLETE'
@@ -141,6 +147,10 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
     const isGuestLandingRequest = (
       path === '/api/v1/mvp/analyze'
       && requestBody?.landing === true
+    ) || path === '/api/v1/mvp/landing/recommendations' || (
+      path === '/api/v1/mvp/match'
+      && requestBody?.landing === true
+      && typeof requestBody?.recommendation_option_token === 'string'
     ) || (
       path === '/api/v1/mvp/match'
       && requestBody?.landing === true
@@ -148,7 +158,8 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
     ) || (
       (path === '/api/v1/mvp/generate' || path === '/api/v1/mvp/interview')
       && requestBody?.landing === true
-      && isLandingPresetJobId(requestBody?.preset_jd_id)
+      && (isLandingPresetJobId(requestBody?.preset_jd_id)
+        || typeof requestBody?.recommendation_option_token === 'string')
     )
 
     if (isGuestLandingRequest) {
@@ -413,10 +424,31 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
     }
   )
 
-  /**
-   * POST /api/v1/mvp/analyze
-   * 单独调用：仅分析简历
-   */
+  .post(
+    '/landing/recommendations',
+    async ({body, set}) => {
+      const startedAt = Date.now()
+      try {
+        const {mode, ...data} = await v5SingleStepAdapter.createLandingRecommendations(normalizeMarkdownText(body.resume_markdown))
+        return {success: true, data, meta: {mode, duration_ms: Date.now() - startedAt}}
+      } catch (error) {
+        const failure = singleStepFailure(error, 'LANDING_RECOMMENDATION_FAILED', '岗位推荐生成失败，请重试')
+        set.status = failure.status
+        return failure.response
+      }
+    },
+    {
+      body: t.Object({
+        resume_parse_id: t.Optional(t.String({format: 'uuid'})),
+        resume_markdown: t.String({minLength: 10, description: '上传文件解析后的简历文本'}),
+      }),
+      detail: {
+        summary: '为 Landing 上传简历生成岗位建议',
+        description: '从上传文本直接生成三份简短岗位描述，选岗后方进入正式简历分析',
+        tags: ['MVP', 'Landing'],
+      },
+    }
+  )
   .post(
     '/analyze',
     async ({ body, headers, set }) => {
@@ -476,13 +508,16 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
       const startedAt = Date.now()
       try {
         const presetJob = resolveLandingPresetJob(body.preset_jd_id)
-        const jd = normalizeMarkdownText(presetJob || body.jd_text || '')
-        if (jd.trim().length < 10) {
+        const dynamicLanding = body.landing === true && typeof body.recommendation_option_token === 'string'
+        const owner = await stepOwner(headers, dynamicLanding || body.landing === true && isLandingPresetJobId(body.preset_jd_id))
+        if (dynamicLanding && body.preset_jd_id) throw new V5CheckpointError()
+        const jd = dynamicLanding ? '' : normalizeMarkdownText(presetJob || body.jd_text || '')
+        if (!dynamicLanding && jd.trim().length < 10) {
           set.status = 400
           return {success: false, error: {code: 'INVALID_JD', message: '请提供有效的目标岗位描述'}}
         }
-        const owner = await stepOwner(headers, body.landing === true && isLandingPresetJobId(body.preset_jd_id))
-        const result = await v5SingleStepAdapter.match(body.structured_resume, jd, owner)
+        const result = await v5SingleStepAdapter.match(body.structured_resume, jd, owner,
+          dynamicLanding ? {landingRecommendationOptionToken: body.recommendation_option_token} : {})
         await traceSingleInput(body, 'matching', result.runId)
         return singleStepSuccess(result, startedAt)
       } catch (error) {
@@ -502,6 +537,7 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
           description: '岗位描述（JD）文本',
           minLength: 10,
         })),
+        recommendation_option_token: t.Optional(t.String({minLength: 64, maxLength: 128, description: 'Landing 服务端签发的动态岗位选项令牌'})),
         preset_jd_id: t.Optional(t.String({
           description: 'Landing 预设岗位 ID',
         })),
@@ -524,9 +560,13 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
     async ({ body, headers, set }) => {
       const startedAt = Date.now()
       try {
-        const owner = await stepOwner(headers, body.landing === true && isLandingPresetJobId(body.preset_jd_id))
+        const owner = await stepOwner(headers, body.landing === true
+          && (isLandingPresetJobId(body.preset_jd_id) || typeof body.recommendation_option_token === 'string'))
         requireLinkedResumeCapability(headers)
-        const result = await v5SingleStepAdapter.generate(body.structured_resume, body.matching, owner)
+        const result = await v5SingleStepAdapter.generate(body.structured_resume, body.matching, owner,
+          typeof body.recommendation_option_token === 'string'
+            ? {landingRecommendationOptionToken: body.recommendation_option_token}
+            : {})
         const document = result.data.completion_document
         if (owner === 'guest' && document && document.schemaVersion !== 'resume-completion-v1' && !result.data.completion_context) {
           result.data.completion_context = await saveCompletionBaseline(owner, document, result.data.action_plan && result.data.resolved_action_plan ? {actionPlan: result.data.action_plan, resolvedPlan: result.data.resolved_action_plan, review: result.data.action_review,identityState:result.data.identity_state,deliveryState:result.data.delivery_state,matching:body.matching} : undefined)
@@ -551,6 +591,7 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
         }),
         landing: t.Optional(t.Boolean({description: '是否为未登录 Landing 体验流程'})),
         preset_jd_id: t.Optional(t.String({description: 'Landing 预设岗位 ID'})),
+        recommendation_option_token: t.Optional(t.String({minLength: 64, maxLength: 128, description: 'Landing 服务端签发的动态岗位选项令牌'})),
       }),
       detail: {
         summary: '生成优化简历',
@@ -569,17 +610,33 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
     async ({ body, headers, set }) => {
       const startedAt = Date.now()
       try {
-        const owner = await stepOwner(headers, body.landing === true && isLandingPresetJobId(body.preset_jd_id))
+        const owner = await stepOwner(headers, body.landing === true
+          && (isLandingPresetJobId(body.preset_jd_id) || typeof body.recommendation_option_token === 'string'))
         const history = body.history_id ? await resumeHistoryRepository.findById({userId:owner,useServiceRole:true},body.history_id) : undefined
         if (body.history_id && !history) throw new ResumeHistoryCommitError('RESUME_VERSION_CONFLICT','简历历史已删除，请重新打开当前记录')
         if (history) {
+          if (typeof body.recommendation_option_token === 'string') {
+            await v5SingleStepAdapter.validateLandingRecommendationOption(body.analysis, body.recommendation_option_token)
+          }
+          const interview = storedInterview(history)
+          if (interview) return {success: true, data: interview} satisfies ApiResponse<InterviewSuggestions>
+          if (hasManagedInterview(history)) {
+            const status = projectManagedInterview(history).interview_task?.status
+            set.status = 409
+            return status === 'pending'
+              ? {success: false, error: {code: 'INTERVIEW_BACKGROUND_PENDING', message: '面试建议将在后台生成，稍后重新打开查看'}}
+              : {success: false, error: {code: 'INTERVIEW_TASK_UNAVAILABLE', message: '请在结果页查看首轮面试任务状态'}}
+          }
           const actual=historyDocumentRef(history.process_result)
           if (!body.document_ref || body.document_ref.documentId!==actual.documentId || body.document_ref.revision!==actual.revision
             || (body.document_ref.resolvedDigest!==undefined && body.document_ref.resolvedDigest!==actual.resolvedDigest)) {
             throw new ResumeHistoryCommitError('RESUME_VERSION_CONFLICT','当前稿已更新，请先保存当前版本再生成面试建议')
           }
         }
-        return singleStepSuccess(await v5SingleStepAdapter.interview(body.analysis, body.matching, body.optimized_resume, owner, {history:history??undefined}), startedAt)
+        return singleStepSuccess(await v5SingleStepAdapter.interview(body.analysis, body.matching, body.optimized_resume, owner, {
+          history: history ?? undefined,
+          ...(typeof body.recommendation_option_token === 'string' ? {landingRecommendationOptionToken: body.recommendation_option_token} : {}),
+        }), startedAt)
       } catch (error) {
         const failure = singleStepFailure(error, 'INTERVIEW_FAILED', '面试建议生成失败')
         set.status = failure.status
@@ -602,6 +659,7 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
         }),
         landing: t.Optional(t.Boolean({description: '是否为未登录 Landing 体验流程'})),
         preset_jd_id: t.Optional(t.String({description: 'Landing 预设岗位 ID'})),
+        recommendation_option_token: t.Optional(t.String({minLength: 64, maxLength: 128, description: 'Landing 服务端签发的动态岗位选项令牌'})),
       }),
       detail: {
         summary: '生成面试建议',

@@ -15,9 +15,20 @@ describe('要求解析', () => {
     expect(screen.queryByText(fixture.portrait!.rationale)).not.toBeInTheDocument()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
-  test.each([undefined, null, {}, {version: 'unknown'}, {...fixture, portrait: null}])('results without a portrait omit the card: %s', value => {
-    const {container} = render(<RequirementAnalysisPanel value={value} />)
+  test.each([undefined, null, {}, {version: 'unknown'}, {...fixture, portrait: null}])('completed legacy results explain an unavailable portrait: %s', value => {
+    render(<RequirementAnalysisPanel value={value} />)
+    expect(screen.getByText('暂时无法获取岗位画像，请联网后重新打开这条结果')).toBeVisible()
+  })
+  test.each([undefined, {...fixture, portrait: null, portraitStatus: 'insufficient_job'}, fixture])('pending matching does not show a premature portrait: %s', value => {
+    const {container} = render(<RequirementAnalysisPanel value={value} complete={false} />)
     expect(container).toBeEmptyDOMElement()
+  })
+  test.each([
+    ['insufficient_job', '当前岗位描述未提供足够的核心职责，暂时无法形成候选人画像'],
+    ['legacy_basis_missing', '这条历史记录缺少可核对的岗位描述，暂时无法恢复画像'],
+  ])('shows an explicit absence reason for %s', (portraitStatus, message) => {
+    render(<RequirementAnalysisPanel value={{...fixture, portrait: null, portraitStatus}} />)
+    expect(screen.getByText(message)).toBeVisible()
   })
   test('normalization tolerates partial legacy snapshots and keeps inference separate from necessity', () => {
     const value = JSON.parse(JSON.stringify(fixture))

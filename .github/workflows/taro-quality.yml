@@ -46,6 +46,9 @@ jobs:
       - name: Check shared completion module
         run: node ../../../shared/sync-resume-completion.mjs --check
 
+      - name: Check shared job analysis rules
+        run: node ../../../shared/sync-job-analysis.mjs --check
+
       - name: Jest
         run: pnpm exec jest --runInBand --no-watchman
 

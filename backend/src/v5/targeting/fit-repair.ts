@@ -7,7 +7,8 @@ import { V5WorkflowBlockedError } from '@/v5/errors'
 import { compileV5Prompt, V5PromptBudgetError } from '@/v5/prompt-compiler'
 import {MatchingResourceBudget, MATCHING_STEP_TIMEOUT_MS} from './matching-budget'
 
-type FitPayload = { jobTargetingPolicy: string; jobSuccessProfile: unknown; targets: JobTarget[]; resumeContext: unknown }
+type FitPayload = { jobTargetingPolicy: string; jobSuccessProfile: unknown; targets: JobTarget[]; resumeContext: unknown;
+  jobExtractionMode?: 'source_recovery' }
 type Envelope = (payload: unknown) => unknown
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -85,7 +86,8 @@ export async function repairJobFitMap(input: {
       instruction: '旧稿结构无效或超出修复预算。仅依据本次目标原文和完整源证据重新判断，不沿用旧状态或补造事实。'}
       : scoped?.currentOutput ?? {contractVersion: 'job-fit-map-v2',
         links: plan.links.filter(link => record(link) && ids.has(String(link.targetId))), narratives: [], questions: []}
-    return input.envelope({originalEnvelope: input.envelope({...input.payload,
+    return input.envelope({originalEnvelope: input.envelope({jobTargetingPolicy: input.payload.jobTargetingPolicy,
+      resumeContext: input.payload.resumeContext, ...(input.payload.jobExtractionMode ? {jobExtractionMode: input.payload.jobExtractionMode} : {}),
       jobSuccessProfile: {assessmentScope: 'exact_target_quotes_only'}, targets,
       repairScope: {mode: 'target_links_only', targetIds: targets.map(target => target.id)}, sourceBoundaries}), currentOutput,
       validationIssues: issues})
@@ -106,7 +108,14 @@ export async function repairJobFitMap(input: {
   }
   // Preflight every batch before any paid repair call. Never truncate evidence
   // or enlarge the context window to make an oversized request appear valid.
-  prepare(plan.targets)
+  // Industry and responsibility errors need independent source contexts. Combining
+  // them can reintroduce the rejected industry condition into unrelated duties.
+  const isolatedScopeErrors = !plan.rebuild && plan.issues.length > 0 && plan.issues.every(issue =>
+    /JOB_FIT_(?:FOREIGN_DOMAIN|INVENTED_OWNERSHIP|INVENTED_SPECIALTY|INVENTED_PROFICIENCY|INVENTED_SCOPE)_GATE/u.test(issue.code))
+  const domainTargets = new Set(plan.issues.filter(issue => issue.code === 'JOB_FIT_FOREIGN_DOMAIN_GATE').map(issue => issue.outputPath))
+  const repairGroups = isolatedScopeErrors ? [plan.targets.filter(target => domainTargets.has(target.id)),
+    plan.targets.filter(target => !domainTargets.has(target.id))].filter(group => group.length) : [plan.targets]
+  for (const targets of repairGroups) prepare(targets)
   budget.preflightRepairs(batches.length)
   for (const [index, batch] of batches.entries()) {
     input.signal?.throwIfAborted()

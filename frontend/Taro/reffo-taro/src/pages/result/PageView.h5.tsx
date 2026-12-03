@@ -1,3 +1,4 @@
+import {matchScoreExplanation} from '@/shared/job-analysis'
 import {useCallback, useEffect, useId, useMemo, useRef, useState} from 'react'
 import type {CSSProperties, ReactNode, TouchEvent} from 'react'
 import {Image, ScrollView, Text, View} from '@tarojs/components'
@@ -18,7 +19,6 @@ import {resolveResumeGrade} from '@/utils/score-grade'
 import {feedback} from '@/utils/feedback'
 import {ResumePanel} from './components/ResumePanel.h5'
 import type {CompletionCommit} from './model/useResumeCompletionEditor'
-import {normalizeRequirementAnalysis} from '@/utils/requirement-analysis'
 import {RequirementAnalysisPanel} from './components/RequirementAnalysis.h5'
 import type {ResultPageViewModel, ResultRetryStageKey} from './usePageModel'
 import {buildInterviewPreparationView, buildInterviewStoryViewItems, interviewNeedsRefresh, interviewPresentation, interviewSourceHeading} from './model/interviewReferences'
@@ -126,6 +126,9 @@ function getBlockedStageMessage(
   generationError?: string | null,
 ) {
   const stageStatus = getVisibleStageStatus(stageKey, progress)
+  if (stageKey === 'interview' && progress.optimized === 'done' && stageStatus === 'generating') {
+    return {stageStatus, message: '正在生成面试建议，可以先查看简历'}
+  }
   const message = stageStatus === 'failed'
     ? generationError || '生成失败，请稍后重试'
     : generationError ||
@@ -233,7 +236,7 @@ function getVisibleStageStatus(
 
   if (progress.interview === 'done') return 'ready'
   if (progress.interview === 'failed') return 'failed'
-  if (progress.interview === 'generating') return 'generating'
+  if (progress.interview === 'generating' || progress.optimized === 'done') return 'generating'
 
   return 'pending'
 }
@@ -323,34 +326,40 @@ function AnalysisDetail({label, value, quote = false}: {label: string; value: st
     <div className='reffo-result__analysis-detail-row'>
       <span className='reffo-result__analysis-detail-label'>{label}</span>
       {quote
-        ? <blockquote className='reffo-result__analysis-detail-value reffo-result__analysis-source'>{value}</blockquote>
-        : <p className='reffo-result__analysis-detail-value reffo-result__analysis-copy'>{value}</p>}
+        ? <blockquote className='reffo-result__analysis-detail-value'>{value}</blockquote>
+        : <p className='reffo-result__analysis-detail-value'>{value}</p>}
     </div>
   )
 }
 
-function AnalysisPanel({result, onLocateReference}: {
+function AnalysisPanel({result, matchingComplete, onLocateReference}: {
   result: ProcessResult
+  matchingComplete: boolean
   onLocateReference: (reference: ResumeReference) => void
 }) {
   const [allGaps, setAllGaps] = useState(false)
-  const [allStrategies, setAllStrategies] = useState(false)
   const grade = resolveResumeGrade(result.matching.match_score)
   const weaknesses = buildGapViewItems(result, Infinity)
-  const previewGaps = selectGapPreview(weaknesses)
-  const visibleGaps = allGaps ? selectGapPreview(weaknesses, Infinity) : previewGaps
+  const selectedGaps = selectGapPreview(weaknesses, Infinity).slice(0, 5)
+  const previewGaps = selectedGaps.slice(0, 3)
+  const visibleGaps = allGaps ? selectedGaps : previewGaps
+  const additionalRequired = weaknesses.filter(item => item.isRequired && !visibleGaps.some(selected => selected.id === item.id))
   const strategies = buildOptimizationStrategyViewItems(result, Infinity)
   const strategyGroups = buildOptimizationStrategyGroups(result, strategies)
-  const visibleGroups = allStrategies ? strategyGroups : strategyGroups.slice(0, 3)
+  const visibleGroups = strategyGroups.slice(0, 3)
   const staleReview = hasStaleStrategyReview(result)
-  const hasPortrait = Boolean(normalizeRequirementAnalysis(result.matching.requirement_analysis)?.portrait?.text)
 
   return (
     <View className='reffo-result__panel'>
       <View className='reffo-result__score-row'>
-        <Text className={classNames('reffo-result__grade', {'reffo-result__grade--pending': grade === '待评估'})}>{grade}</Text>
+        <Text className={classNames('reffo-result__grade', {'reffo-result__grade--pending': grade === '暂无评级'})}>{grade}</Text>
         <Text className='reffo-result__grade-label'>岗位匹配度</Text>
       </View>
+      {result.matching.match_score == null && <p className='reffo-result__analysis-caption' role='status'>{matchScoreExplanation(result.matching.score_status ?? 'legacy_basis_missing')}</p>}
+
+      {matchingComplete && <div className='reffo-result__portrait'>
+        <RequirementAnalysisPanel value={result.matching.requirement_analysis} />
+      </div>}
 
       <View className='reffo-result__alert reffo-result__alert--danger'>
         <View className='reffo-result__alert-heading'>
@@ -368,13 +377,13 @@ function AnalysisPanel({result, onLocateReference}: {
                     <AnalysisDisclosure label='查看依据与建议'>
                       <AnalysisDetail label='岗位要求' value={item.jdRequirement} quote />
                       <AnalysisDetail label='已有依据' value={item.evidence} quote />
-                      <AnalysisDetail label='影响与边界' value={item.impact} />
+                      <AnalysisDetail label='影响与边界' value={item.impact === item.title ? '' : item.impact} />
                       <AnalysisDetail label='建议方向' value={item.suggestion} />
                       {strategies.filter(strategy => (strategy.actionOutcome || result.matching.action_plan || result.optimized.action_plan)
-                        && strategy.relatedGapIds.includes(item.id)).map(strategy => {
+                        && strategy.relatedGapIds.includes(item.id)).slice(0, 1).map(strategy => {
                         const reference = strategyResumeReference(strategy, result)
                         return <div key={strategy.id}>
-                          <AnalysisDetail label='对应策略' value={strategy.strategyPoint} />
+                          <AnalysisDetail label='对应策略' value={strategy.strategyPoint === item.suggestion ? '' : strategy.strategyPoint} />
                           {strategy.actionOutcome && <AnalysisDetail label='本次处理' value={`${actionOutcomeLabel(strategy.actionOutcome)}：${strategy.actionOutcome.explanation}`} />}
                           {reference && isCurrentResumeReference(reference, result) && <button type='button' className='reffo-result__analysis-toggle reffo-result__strategy-locate'
                             onClick={() => onLocateReference(reference)}>查看对应正文或填写格</button>}
@@ -385,10 +394,14 @@ function AnalysisPanel({result, onLocateReference}: {
                 </li>
               ))}
             </ul>
-            {weaknesses.length > previewGaps.length && <button type='button' className='reffo-result__analysis-more'
+            {selectedGaps.length > previewGaps.length && <button type='button' className='reffo-result__analysis-more'
               aria-expanded={allGaps} onClick={() => setAllGaps(value => !value)}>
-              {allGaps ? '收起其他差距' : `查看全部 ${weaknesses.length} 项差距`}
+              {allGaps ? '收起其他差距' : `查看全部 ${selectedGaps.length} 项差距`}
             </button>}
+            {additionalRequired.length > 0 && <div className='reffo-result__analysis-caption'>
+              <p>还需核对以下必要条件</p>
+              <ul>{additionalRequired.map(item => <li key={item.id}>{item.jdRequirement || item.title}</li>)}</ul>
+            </div>}
           </>
         ) : <EmptyText />}
       </View>
@@ -403,11 +416,7 @@ function AnalysisPanel({result, onLocateReference}: {
           <>
             <ul className='reffo-result__analysis-list'>
               {visibleGroups.map(group => <li key={group.id} className='reffo-result__analysis-list-item'>
-                {group.items.length > 1 && <>
-                  <p className='reffo-result__analysis-judgment'>{group.title}</p>
-                  <p className='reffo-result__analysis-caption'>{group.priorityReason}；共 {group.actionIds.length} 项处理，关联 {group.requirementIds.length} 项岗位要求。</p>
-                </>}
-                {group.items.map(item => {
+                {group.items.slice(0, 1).map(item => {
                 const related = weaknesses.filter(gap => item.relatedGapIds.includes(gap.id))
                 const reference = strategyResumeReference(item, result)
                 const canLocate = reference && isCurrentResumeReference(reference, result)
@@ -420,7 +429,7 @@ function AnalysisPanel({result, onLocateReference}: {
                     {(item.actionOutcome || item.outcome) && <span className='reffo-result__analysis-outcome-label'>{outcomeLabel}</span>}
                     {(item.actionOutcome || item.outcome || item.rationale || item.sourceQuote || item.optimizedContent || related.length > 0) && (
                       <AnalysisDisclosure label={item.actionOutcome || item.outcome ? '查看说明与正文' : '查看策略依据'}>
-                        {(item.actionOutcome || item.outcome) && <div className='reffo-result__strategy-outcome'>
+                        {(item.actionOutcome || item.outcome) && <>
                           <AnalysisDetail label='本次处理' value={item.actionOutcome?.explanation || item.outcome?.explanation || ''} />
                           {reference && <>
                             <AnalysisDetail label='简历位置' value={reference.location} />
@@ -428,7 +437,7 @@ function AnalysisPanel({result, onLocateReference}: {
                             {canLocate && <button type='button' className='reffo-result__analysis-toggle reffo-result__strategy-locate'
                               onClick={() => onLocateReference(reference)}>在相契简历中查看</button>}
                           </>}
-                        </div>}
+                        </>}
                         {item.remainingAspects?.map((aspect, index) => <AnalysisDetail key={index} label='仍需回应' value={aspect} />)}
                         <AnalysisDetail label='为什么调整' value={item.rationale} />
                         {related.map(gap => <div key={gap.id}>
@@ -445,19 +454,10 @@ function AnalysisPanel({result, onLocateReference}: {
                 )
               })}</li>)}
             </ul>
-            {strategyGroups.length > 3 && <button type='button' className='reffo-result__analysis-more'
-              aria-expanded={allStrategies} onClick={() => setAllStrategies(value => !value)}>
-              {allStrategies ? '收起其他策略' : `查看全部 ${strategyGroups.length} ${strategyGroups.length === strategies.length ? '条策略' : '组策略'}`}
-            </button>}
+
           </>
         ) : <EmptyText />}
       </View>
-
-      {hasPortrait && <div className='reffo-result__portrait-secondary'>
-        <AnalysisDisclosure label='了解岗位画像'>
-          <RequirementAnalysisPanel value={result.matching.requirement_analysis} />
-        </AnalysisDisclosure>
-      </div>}
     </View>
   )
 }
@@ -477,12 +477,10 @@ function InterviewPanel({
   result,
   resumeContent,
   jdContent,
-  onRefresh,
 }: {
   result: ProcessResult
   resumeContent: string
   jdContent: string
-  onRefresh?: () => void
 }) {
   const stale = interviewNeedsRefresh(result)
   const missingSkills = normalizeItems(result.matching.skill_match.missing_skills, 3)
@@ -512,7 +510,6 @@ function InterviewPanel({
     <View className='reffo-result__panel reffo-result__panel--interview'>
       {stale && <div className='reffo-result__analysis-caption' role='status'>
         简历已更新，以下建议基于较早版本。
-        {onRefresh && <button type='button' className='reffo-result__analysis-toggle' onClick={onRefresh}>按当前稿更新面试建议</button>}
       </div>}
       <SectionTitle icon={chatTagIcon}>可能的问题</SectionTitle>
       <View className='reffo-result__question-list'>
@@ -578,6 +575,7 @@ function InterviewPanel({
 
 function ResultContent({
   stage,
+  matchingComplete,
   result,
   resumeContent,
   jdContent,
@@ -591,10 +589,10 @@ function ResultContent({
   onLocateReference,
   reference,
   prepareDownload,
-  onInterviewRefresh,
   retryCompletionSave,
 }: {
   stage: ResultStageKey
+  matchingComplete: boolean
   result: ProcessResult
   resumeContent: string
   jdContent: string
@@ -608,10 +606,9 @@ function ResultContent({
   onLocateReference: (reference: ResumeReference) => void
   reference?: ResumeReference
   prepareDownload?: ResultPageViewModel['prepareDownload']
-  onInterviewRefresh?: () => void
   retryCompletionSave?: ResultPageViewModel['retryCompletionSave']
 }) {
-  if (stage === 'analysis') return <AnalysisPanel result={result} onLocateReference={onLocateReference} />
+  if (stage === 'analysis') return <AnalysisPanel result={result} matchingComplete={matchingComplete} onLocateReference={onLocateReference} />
   if (stage === 'resume') {
     return (
       <ResumePanel
@@ -629,7 +626,7 @@ function ResultContent({
       />
     )
   }
-  return <InterviewPanel result={result} resumeContent={resumeContent} jdContent={jdContent} onRefresh={onInterviewRefresh} />
+  return <InterviewPanel result={result} resumeContent={resumeContent} jdContent={jdContent} />
 }
 
 type ResultPageViewProps = ResultPageViewModel & {
@@ -646,6 +643,7 @@ export default function PageView({
   progress,
   progressPercent,
   generationError,
+  interviewUnavailable,
   enteredFromCard,
   enteredFromLanding,
   returnCard,
@@ -666,20 +664,20 @@ export default function PageView({
   isCompleting,
   hideLandingHeader = false,
 }: ResultPageViewProps) {
+  const [stageIndex, setStageIndex] = useState(0)
   const editorActiveRef = useRef(false)
   const handleEditingChange = useCallback((active: boolean) => {
     editorActiveRef.current = active
     handleCompletionEditingChange?.(active)
   }, [handleCompletionEditingChange])
   const canLeaveEditor = useCallback(() => {
-    if (!editorActiveRef.current && completionSaveStatus !== 'saving' && completionSaveStatus !== 'failed') return true
+    if (RESULT_STAGES[stageIndex]?.key !== 'resume' || !editorActiveRef.current) return true
     feedback.message('请先保存或取消当前编辑')
     return false
-  }, [completionSaveStatus])
+  }, [stageIndex])
   const handleComplete = async () => { if (canLeaveEditor()) await completeResult() }
   const handleBackHome = () => canLeaveEditor() ? backHome() : Promise.resolve()
   const handleEditHistory = async () => { if (canLeaveEditor()) await editHistory() }
-  const [stageIndex, setStageIndex] = useState(0)
   const [resumeReference, setResumeReference] = useState<ResumeReference>()
 
   useEffect(() => setResumeReference(undefined), [result?.optimized.optimized_resume])
@@ -722,7 +720,7 @@ export default function PageView({
   const readyStages = RESULT_STAGES.filter(stage => stageAvailability[stage.key])
   const blockedStages = RESULT_STAGES.filter(stage => !stageAvailability[stage.key])
   const activeReadyIndex = Math.max(0, readyStages.findIndex(stage => stage.key === activeStage.key))
-  const isComplete = progress.interview === 'done'
+  const isComplete = progress.optimized === 'done' && (!enteredFromLanding || progress.interview === 'done')
   const hasRenderableResult = Boolean(result)
   const resultStyle = useMemo(() => ({
     '--reffo-result-progress': backgroundProgress,
@@ -925,7 +923,7 @@ export default function PageView({
 
     if (!stageAvailability[nextStage.key]) {
       const stageStatus = getVisibleStageStatus(nextStage.key, progress)
-      if (stageStatus === 'failed') {
+      if (stageStatus === 'failed' && (nextStage.key !== 'interview' || !interviewUnavailable)) {
         setBlockedBubble(null)
         void handleRetryStage(nextStage.key satisfies ResultRetryStageKey)
         return
@@ -954,7 +952,7 @@ export default function PageView({
       stageTransitionTimerRef.current = null
       setStageTransition(current => current?.toIndex === nextIndex ? null : current)
     }, RESULT_STAGE_SWITCH_DURATION)
-  }, [canLeaveEditor, handleRetryStage, progress, showBlockedBubble, stageAvailability, stageIndex])
+  }, [canLeaveEditor, handleRetryStage, interviewUnavailable, progress, showBlockedBubble, stageAvailability, stageIndex])
 
   const handleLocateReference = (reference: ResumeReference) => {
     if (!result || !canLeaveEditor() || !isCurrentResumeReference(reference, result)) return
@@ -1382,7 +1380,7 @@ export default function PageView({
                         onClick={() => requestStageSwitch(index)}
                         aria-label={stageStatus === 'failed' && stage.key === 'resume'
                           ? '重试最佳简历'
-                          : stageStatus === 'failed' && stage.key === 'interview'
+                          : stageStatus === 'failed' && stage.key === 'interview' && !interviewUnavailable
                             ? '重试面试建议'
                             : stage.label}
                       >
@@ -1414,7 +1412,7 @@ export default function PageView({
                     onClick={() => requestStageSwitch(index)}
                     aria-label={stageStatus === 'failed' && stage.key === 'resume'
                       ? '重试最佳简历'
-                      : stageStatus === 'failed' && stage.key === 'interview'
+                      : stageStatus === 'failed' && stage.key === 'interview' && !interviewUnavailable
                         ? '重试面试建议'
                         : stage.label}
                   >
@@ -1499,6 +1497,7 @@ export default function PageView({
                       )}
                     >
                       <ResultContent
+                        matchingComplete={progress.matching === 'done'}
                         stage={RESULT_STAGES[stageTransition.fromIndex]?.key ?? activeStage.key}
                         result={result}
                         resumeContent={resumeContent}
@@ -1513,7 +1512,6 @@ export default function PageView({
                         completionSaveStatus={completionSaveStatus}
                         recoveryConflict={recoveryConflict}
                         onLocateReference={handleLocateReference}
-                        onInterviewRefresh={() => { if (canLeaveEditor()) void handleRetryStage('interview') }}
                       />
                     </View>
                     <View
@@ -1525,6 +1523,7 @@ export default function PageView({
                       )}
                     >
                       <ResultContent
+                        matchingComplete={progress.matching === 'done'}
                         stage={RESULT_STAGES[stageTransition.toIndex]?.key ?? activeStage.key}
                         result={result}
                         resumeContent={resumeContent}
@@ -1539,7 +1538,6 @@ export default function PageView({
                         completionSaveStatus={completionSaveStatus}
                         recoveryConflict={recoveryConflict}
                         onLocateReference={handleLocateReference}
-                        onInterviewRefresh={() => { if (canLeaveEditor()) void handleRetryStage('interview') }}
                       />
                     </View>
                   </>
@@ -1549,6 +1547,7 @@ export default function PageView({
                     className='reffo-result__stage-panel reffo-result__stage-panel--stable'
                   >
                     <ResultContent
+                      matchingComplete={progress.matching === 'done'}
                       stage={activeStage.key}
                       result={result}
                       resumeContent={resumeContent}
@@ -1563,7 +1562,6 @@ export default function PageView({
                       completionSaveStatus={completionSaveStatus}
                       recoveryConflict={recoveryConflict}
                       onLocateReference={handleLocateReference}
-                        onInterviewRefresh={() => { if (canLeaveEditor()) void handleRetryStage('interview') }}
                       reference={resumeReference}
                     />
                   </View>

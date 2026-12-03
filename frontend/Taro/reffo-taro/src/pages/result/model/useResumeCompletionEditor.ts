@@ -1,7 +1,10 @@
 import {useEffect, useRef, useState} from 'react'
+import {stableJsonStringify} from '@/shared/json-value'
 import {
   applyCompletionCommand,
-  beginRowEdit,
+  beginProtectedRowEdit,
+  reconcileProtectedRowEdit,
+  normalizeGapValue,
   reconcileRowEdit,
   replayCompletionOperation,
   serializeDraft,
@@ -13,6 +16,7 @@ import {
   type CompletionRowEditSession,
   type ResumeCompletionDocument,
   type GapField,
+  type CompletionRowField,
 } from '@/shared/resume-completion'
 
 export type CompletionCommit = (document: ResumeCompletionDocument, baseRevision: number, baseMarkdown: string, operation?: CompletionOperation | CompletionOperation[]) => Promise<void>
@@ -22,6 +26,7 @@ type ActiveEditor = {
   id: string
   draft: string
   base: ResumeCompletionDocument
+  openedEmpty?: boolean
   row?: CompletionRowEditSession
 }
 
@@ -37,7 +42,7 @@ type PendingCommit = {
   forwardBase?: ResumeCompletionDocument
 }
 
-const sameDocument = (left: ResumeCompletionDocument, right: ResumeCompletionDocument) => JSON.stringify(left) === JSON.stringify(right)
+const sameDocument = (left: ResumeCompletionDocument, right: ResumeCompletionDocument) => stableJsonStringify(left) === stableJsonStringify(right)
 
 export function useResumeCompletionEditor(
   document: ResumeCompletionDocument,
@@ -45,6 +50,7 @@ export function useResumeCompletionEditor(
   onActiveChange?: (active: boolean) => void,
   persistUnchanged = false,
   locked = false,
+  canRetrySyncOutsideEditor = false,
 ) {
   const [active, setActive] = useState<ActiveEditor | null>(null)
   const [saving, setSaving] = useState(false)
@@ -56,11 +62,21 @@ export function useResumeCompletionEditor(
   const composingRef = useRef(false)
   const currentRef = useRef(document)
   currentRef.current = document
+  const gapSaveDisabled = active?.kind === 'gap' && active.openedEmpty && !normalizeGapValue(active.draft)
 
   useEffect(() => {
     onActiveChange?.(active !== null || saving)
   }, [active, saving, onActiveChange])
   useEffect(() => () => onActiveChange?.(false), [onActiveChange])
+  useEffect(() => {
+    const cancellation = pendingRef.current
+    if (saving || saveLockRef.current || !canRetrySyncOutsideEditor || cancellation?.operation !== 'cancel'
+      || !sameDocument(document, cancellation.document)) return
+    // 回退已进入页面草稿。由页面保留提交记录并重试同步，退出输入框不等于远端已确认。
+    pendingRef.current = null
+    setActive(null)
+    setError('')
+  }, [document, saving, canRetrySyncOutsideEditor])
 
   const openGap = (gap: GapField) => {
     if (locked) return
@@ -75,7 +91,8 @@ export function useResumeCompletionEditor(
     setError('')
     setNotice('')
     pendingRef.current = null
-    setActive({kind: 'gap', id: gap.gapId, draft: gap.fill.state === 'filled' ? gap.fill.value : '', base: document})
+    setActive({kind: 'gap', id: gap.gapId, draft: gap.fill.state === 'filled' ? gap.fill.value : '',
+      base: document, openedEmpty: gap.fill.state !== 'filled'})
   }
 
   const openRow = (blockId: string) => {
@@ -88,8 +105,8 @@ export function useResumeCompletionEditor(
       setError('请先保存或取消当前编辑')
       return
     }
-    const row = beginRowEdit(document, blockId)
-    if (!row) return
+    const row = beginProtectedRowEdit(document, blockId)
+    if (!row || row.fields?.length === 0) return
     setError('')
     setNotice('')
     pendingRef.current = null
@@ -104,6 +121,7 @@ export function useResumeCompletionEditor(
 
   const save = async (operation: 'fill' | 'omit' = 'fill') => {
     if (!active || saveLockRef.current || composingRef.current) return
+    if (operation === 'fill' && gapSaveDisabled) return
     saveLockRef.current = true
     setSaving(true)
     setError('')
@@ -138,7 +156,9 @@ export function useResumeCompletionEditor(
           replayOperations.push(restoration)
         }
         const change = active.kind === 'row' && active.row
-          ? reconcileRowEdit(base, base === active.base ? active.row : beginRowEdit(base, active.id)!, active.draft)
+          ? active.row.fields
+            ? reconcileProtectedRowEdit(base, base === active.base ? active.row : beginProtectedRowEdit(base, active.id)!, JSON.parse(active.draft) as CompletionRowField[])
+            : reconcileRowEdit(base, base === active.base ? active.row : beginProtectedRowEdit(base, active.id)!, active.draft)
           : applyCompletionCommand(base, {
               documentId: base.documentId,
               baseRevision: base.revision,
@@ -184,8 +204,16 @@ export function useResumeCompletionEditor(
       setSaving(true)
       try {
         const current = currentRef.current
-        if (!sameDocument(current, pending.document) && !sameDocument(current, active.base)) {
-          setError('这份简历已更新，无法撤回旧稿，请刷新后恢复最新内容')
+        if (sameDocument(current, active.base)) {
+          pendingRef.current = null
+          setActive(null)
+          setError('')
+          return
+        }
+        if (!sameDocument(current, pending.document)) {
+          pendingRef.current = null
+          setActive(null)
+          setError('简历版本已更新，已退出编辑，请核对当前内容')
           return
         }
         let cancellation = pending.operation === 'cancel' ? pending : {
@@ -195,12 +223,6 @@ export function useResumeCompletionEditor(
           operation: 'cancel' as const,
         }
         if (pending.operation !== 'cancel' && current.schemaVersion !== 'resume-completion-v1') {
-          if (sameDocument(current, active.base)) {
-            pendingRef.current = null
-            setActive(null)
-            setError('')
-            return
-          }
           if (!pending.forwardOperation || pending.forwardOperation.kind === 'restore' || !pending.forwardBase) {
             setError('无法核对要取消的编辑，请先重试保存')
             return
@@ -271,7 +293,12 @@ export function useResumeCompletionEditor(
 
   return {
     active, saving, error, notice, undo,
-    openGap, openRow, save, cancel, restore, resolveClaim,
+    openGap, openRow, save, cancel, restore, resolveClaim, gapSaveDisabled,
+    setRowField: (id: string, value: string) => setActive(current => {
+      if (!current?.row?.fields) return current
+      const fields = (JSON.parse(current.draft) as CompletionRowField[]).map(field => field.id === id ? {...field, value} : field)
+      return {...current, draft: JSON.stringify(fields)}
+    }),
     setDraft: (draft: string) => setActive(current => current ? {...current, draft} : current),
     setComposing: (value: boolean) => { composingRef.current = value },
   }

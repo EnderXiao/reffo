@@ -1,3 +1,4 @@
+import {isJobRequirementText} from '@/shared/job-analysis'
 import type { JobRequirementBundle, MatchScoreBreakdown, ResumeEvidenceBundle, V5MatchAnalysis } from '@/v5/types'
 
 const STATUS_WEIGHT = {
@@ -24,9 +25,15 @@ export function calculateV5MatchScore(input: {
   job: JobRequirementBundle
   match: V5MatchAnalysis
 }): MatchScoreBreakdown {
+  const requirementAtoms = input.job.requirementAtoms.filter(item => isJobRequirementText(item.verbatimText, input.job.basicInfo))
+  input = {...input, job: {...input.job, requirementAtoms}}
+  if (!requirementAtoms.length || !input.resume.evidenceAtoms.some(atom => atom.status !== 'excluded')) {
+    return {formulaVersion: 'match-score-v3', score: null, label: 'based_on_current_material', confidence: 'low', components: [],
+      metadata: {status: !requirementAtoms.length ? 'insufficient_job' : 'insufficient_resume', calibrationStatus: 'rules_based', scoreBasis: 'current_material_requirement_coverage'}}
+  }
   if (input.match.judgmentBundle) return calculateRulesScore(input)
   const requirements = new Map(input.job.requirementAtoms.map(atom => [atom.requirementId, atom]))
-  const applicable = input.match.requirementMatches.filter(match => match.status !== 'not_applicable')
+  const applicable = input.match.requirementMatches.filter(match => match.status !== 'not_applicable' && requirements.has(match.requirementId))
   const byImportance = (importance: string) => applicable.filter(match => requirements.get(match.requirementId)?.importance === importance)
   const must = byImportance('must_have')
   const core = byImportance('core_outcome')
@@ -147,8 +154,9 @@ function calculateRulesScore(input: Parameters<typeof calculateV5MatchScore>[0])
     || input.job.extractionCoverage.highImportanceUnmappedCount > 0 || Boolean(input.resume.sourceStructure?.issues.length)
   const confidence = score === null || uncertainSource || conflictingGroupCount || unprovenGroupCount ? 'low' as const
     : samples.length < 3 || usable.some(atom => atom.status === 'source_qualified' || atom.riskFlags.length) ? 'medium' as const : 'high' as const
+  const status = score !== null ? 'evaluated' : !samples.length ? 'insufficient_job' : !usable.length ? 'insufficient_resume' : 'insufficient_evidence'
   return {formulaVersion: 'match-score-v3', score, label: 'based_on_current_material', confidence, components,
-    metadata: {calibrationStatus: 'rules_based', scoreBasis: 'current_material_requirement_coverage',
+    metadata: {status, calibrationStatus: 'rules_based', scoreBasis: 'current_material_requirement_coverage',
       evaluatedGroupCount, unprovenGroupCount, conflictingGroupCount,
       deduplicatedRequirementCount: input.job.requirementAtoms.length - groups.size}}
 }

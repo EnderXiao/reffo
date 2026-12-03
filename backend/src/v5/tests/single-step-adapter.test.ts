@@ -1,14 +1,76 @@
 import { expect, spyOn, test } from 'bun:test'
 import { V5CheckpointRepository, V5CheckpointError } from '@/repositories/v5-checkpoint-repository'
 import { analysisCacheKeyFor, singleStepFingerprint, sessionStepTimeoutMs, V5SessionBudgetError, V5SingleStepAdapter } from '@/v5/single-step-adapter'
+import * as landingRecommendations from '@/services/landing-recommendation'
 import { env } from '@/config/env'
 import { createSingleStepFixture } from './single-step-fixtures'
 import { MemoryCheckpointStorage } from './checkpoint-storage-fixture'
 import { MemoryAnalysisCacheStorage } from './analysis-cache-storage-fixture'
 import { V5AnalysisCacheRepository } from '@/repositories/v5-analysis-cache-repository'
-import { FIXTURE_RESUME, FIXTURE_JD } from './fixtures'
+import { createV5ResultFixture, FIXTURE_RESUME, FIXTURE_JD } from './fixtures'
+import { V5WorkflowBlockedError } from '@/v5/errors'
 
 const uncachedStages: ConstructorParameters<typeof V5SingleStepAdapter>[3] = {resolve: async input => ({value: await input.compute({timeoutMs:205000,signal:new AbortController().signal}), cacheStatus: 'disabled'})}
+
+test('快速推荐在正式分析前返回，选定的岗位只对原简历有效并贯穿匹配与生成', async () => {
+  const repository = new V5CheckpointRepository('landing-selection', new MemoryCheckpointStorage())
+  const fixture = createSingleStepFixture()
+  const adapter = new V5SingleStepAdapter(repository, fixture.createWorkflow,
+    new V5AnalysisCacheRepository(new MemoryAnalysisCacheStorage()), uncachedStages)
+  const directions = ['direct_match', 'horizontal_transfer', 'cross_industry_transfer'] as const
+  const jobs = directions.map(direction => ({
+    id: direction, direction, title: direction, company: '示例公司', location: '未限定', experience: '按职责要求',
+    summary: '示例岗位', responsibilities: [], requirements: [], bonus: '', cardSummary: '', keywords: [],
+    accent: '', recommendationReason: '', supportingEvidenceIds: [], transferPath: '', skillGaps: [], jdText: FIXTURE_JD,
+  }))
+  const generator = spyOn(landingRecommendations, 'generateLandingRecommendations').mockResolvedValue({jobs, profileDigest: 'profile', mode: 'model'})
+  try {
+    const [first, concurrent] = await Promise.all([adapter.createLandingRecommendations(FIXTURE_RESUME), adapter.createLandingRecommendations(FIXTURE_RESUME)])
+    expect(concurrent.jobs.map(job => job.title)).toEqual(first.jobs.map(job => job.title))
+    expect(concurrent.jobs[0].recommendation_option_token).not.toBe(first.jobs[0].recommendation_option_token)
+    expect(generator).toHaveBeenCalledTimes(1)
+    expect(fixture.versions).toHaveLength(0)
+    const tokens = first.jobs.map(job => job.recommendation_option_token)
+    expect(new Set(tokens).size).toBe(3)
+    const analysis = (await adapter.analyze(FIXTURE_RESUME, 'guest')).data
+    const resume = analysis.structured_resume
+    const chosen = {landingRecommendationOptionToken: tokens[1]}
+    const matching = (await adapter.match(resume, '', 'guest', chosen)).data
+    await expect(adapter.generate(resume, matching, 'guest')).rejects.toBeInstanceOf(V5CheckpointError)
+    await expect(adapter.generate(resume, matching, 'guest', {landingRecommendationOptionToken: tokens[0]})).rejects.toBeInstanceOf(V5CheckpointError)
+    const generated = (await adapter.generate(resume, matching, 'guest', chosen)).data
+    expect(generated.optimized_resume).toBeTruthy()
+    expect((await adapter.interview(analysis, matching, generated.optimized_resume, 'guest', chosen)).data.questions.length).toBeGreaterThan(0)
+    const other = (await adapter.analyze(FIXTURE_RESUME + '\n额外经历：测试产品上线。', 'guest')).data
+    await expect(adapter.match(other.structured_resume, '', 'guest', chosen)).rejects.toBeInstanceOf(V5CheckpointError)
+  } finally {
+    generator.mockRestore()
+  }
+})
+
+test('old matching cache hits repair presentation without another model call or mutation', async () => {
+  const fixture = createSingleStepFixture()
+  let oldMatching: unknown
+  const cache: ConstructorParameters<typeof V5SingleStepAdapter>[3] = {resolve: async input => {
+    if (input.stage === 'matching' && oldMatching && input.validate(oldMatching)) return {value: await oldMatching, cacheStatus: 'hit'}
+    const value = await input.compute({timeoutMs: 205000, signal: new AbortController().signal})
+    if (input.stage === 'matching') oldMatching = {...value as object,
+      requirementAnalysis: {...(value as {requirementAnalysis?: object}).requirementAnalysis, portrait: null, portraitStatus: undefined}}
+    return {value, cacheStatus: 'miss'}
+  }}
+  const adapter = new V5SingleStepAdapter(new V5CheckpointRepository('portrait-cache', new MemoryCheckpointStorage()),
+    fixture.createWorkflow, new V5AnalysisCacheRepository(new MemoryAnalysisCacheStorage()), cache)
+  const analyzed = await adapter.analyze(FIXTURE_RESUME, 'portrait-owner')
+  const fresh = await adapter.match(analyzed.data.structured_resume, FIXTURE_JD, 'portrait-owner')
+  const callCount = fixture.versions.length
+  const cachedBefore = structuredClone(oldMatching)
+  const hit = await adapter.match(analyzed.data.structured_resume, FIXTURE_JD, 'portrait-owner')
+  expect(hit.data.requirement_analysis).toEqual(fresh.data.requirement_analysis)
+  expect(hit.data.requirement_analysis?.portraitStatus).toBe('recovered')
+  expect(hit.data.match_score).toBe(fresh.data.match_score)
+  expect(fixture.versions).toHaveLength(callCount)
+  expect(oldMatching).toEqual(cachedBefore)
+})
 
 test('single-stage workflows use the remaining coordinator budget and its cancellation signal',async()=>{
   const controller=new AbortController(),fixture=createSingleStepFixture(),received:Array<{timeoutMs:number|undefined;signal:AbortSignal|undefined}>=[]
@@ -92,6 +154,49 @@ test('legacy-shaped single requests run V5 only, preserve context across instanc
   expect(interview.data.follow_up_questions).toHaveLength(3)
   expect(await adapter().interview(cachedAnalysis.data, normalized, generated.data.optimized_resume, 'user1')).toEqual(interview)
   expect(versions).toHaveLength(5)
+})
+
+test('blocked, fallback and structurally invalid results never enter the successful checkpoint cache', async () => {
+  for (const kind of ['blocked', 'fallback', 'invalid_document'] as const) {
+    const storage = new MemoryCheckpointStorage()
+    const fixture = createSingleStepFixture()
+    const baseWorkflow = fixture.createWorkflow()
+    const rejected = createV5ResultFixture()
+    if (kind === 'blocked') rejected.deliveryDecision = 'block'
+    else if (kind === 'fallback') {
+      rejected.usedSafeFallback = true
+      rejected.usedAnyFallback = true
+      rejected.generationProvenance!.artifactOrigin = 'server_renderer'
+      rejected.deliveryDiagnostics.provenance.usedSafeFallback = true
+      rejected.deliveryDiagnostics.provenance.usedAnyFallback = true
+    } else {
+      rejected.completionDocument = {schemaVersion: 'resume-completion-v4'} as NonNullable<typeof rejected.completionDocument>
+    }
+    const adapter = new V5SingleStepAdapter(
+      new V5CheckpointRepository(`rejected-${kind}`, storage),
+      () => ({
+        extractResume: input => baseWorkflow.extractResume(input),
+        matchResume: (input, extraction) => baseWorkflow.matchResume(input, extraction),
+        generateResume: async () => rejected,
+        prepareInterview: (basis, timeoutMs, signal) => baseWorkflow.prepareInterview(basis, timeoutMs, signal),
+      }),
+      new V5AnalysisCacheRepository(new MemoryAnalysisCacheStorage()),
+      uncachedStages,
+    )
+    const analysis = await adapter.analyze(FIXTURE_RESUME, `rejected-${kind}`)
+    const matching = await adapter.match(analysis.data.structured_resume, FIXTURE_JD, `rejected-${kind}`)
+    const token = matching.data.jd_structure._v5_context
+
+    await expect(adapter.generate(analysis.data.structured_resume, matching.data, `rejected-${kind}`))
+      .rejects.toBeInstanceOf(V5WorkflowBlockedError)
+
+    const saved = (await new V5CheckpointRepository(`rejected-${kind}`, storage).load(token, `rejected-${kind}`)).payload as {
+      generated?: unknown
+      generationFingerprint?: string
+    }
+    expect(saved.generated).toBeUndefined()
+    expect(saved.generationFingerprint).toBeUndefined()
+  }
 })
 
 test('analysis cache keys isolate users, resume content and release configuration', () => {

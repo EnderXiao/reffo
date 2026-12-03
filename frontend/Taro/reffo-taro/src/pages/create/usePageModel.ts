@@ -1346,10 +1346,9 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
         }
       }
 
-      const presetJdId = isLandingFlow ? landingJob?.id : undefined
-      const analysis = isLandingFlow
-        ? await resumeApi.analyzeResume(resumeMarkdown, {landing: true, ...parseTrace})
-        : await resumeApi.analyzeResume(resumeMarkdown, parseTrace)
+      const recommendationOptionToken = isLandingFlow ? landingJob?.recommendationOptionToken : undefined
+      const presetJdId = isLandingFlow && landingJob?.source !== 'dynamic' ? landingJob?.id : undefined
+      const analysis = await resumeApi.analyzeResume(resumeMarkdown, isLandingFlow ? {landing: true, ...parseTrace} : parseTrace)
 
       if (generationRequestRef.current !== requestId) {
         return false
@@ -1360,7 +1359,9 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
 
       const matching = await resumeApi.matchResume(
         analysis,
-        presetJdId ? {presetJdId} : jdText,
+        recommendationOptionToken
+          ? {recommendationOptionToken}
+          : presetJdId ? {presetJdId} : jdText,
         {landing: isLandingFlow, ...parseTrace},
       )
 
@@ -1413,6 +1414,7 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
           jdContent: jdText,
           ...parseTrace,
           ...(presetJdId ? {presetJdId} : {}),
+          ...(recommendationOptionToken ? {recommendationOptionToken} : {}),
         },
         progress: {
           analysis: 'done',
@@ -1438,6 +1440,9 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
       }
 
       if (isLandingFlow && options.onLandingGenerationComplete) {
+        if (!await waitForGenerationPresentation()) {
+          return generationRequestRef.current === requestId
+        }
         await options.onLandingGenerationComplete(initialResultSession)
         return true
       }
@@ -1508,6 +1513,10 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
 
   const handleCancelGeneration = () => {
     generationRequestRef.current += 1
+    generationPresentationCompletedRef.current = false
+    generationPresentationResolveRef.current?.()
+    generationPresentationResolveRef.current = null
+    generationPresentationPromiseRef.current = null
     track('click_cancel_generation', {task_id: generationTaskRef.current})
     backgroundNavigationRef.current = false
     const taskId = generationTaskRef.current

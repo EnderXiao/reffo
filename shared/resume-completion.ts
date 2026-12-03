@@ -1,4 +1,5 @@
 import { resumeTextFingerprint } from './resume-strategy'
+import { stableJsonStringify } from './json-value'
 
 export type FiveElement = 'responsibility' | 'project' | 'problem' | 'solution' | 'result'
 export type GapTemplate = 'problem' | 'research_problem' | 'method' | 'role_detail' | 'project_name' | 'design_deliverable' | 'metric_detail'
@@ -18,7 +19,8 @@ export interface GapField {
   benefit: string
   /** The complete, single-sentence inline prompt used by v4. */
   hint?: string
-  candidates: Array<{ text: string; kind: 'source_reference' | 'category_example' }>
+  /** Historical drafts may include these values in their stored Markdown fingerprint. */
+  candidates?: Array<{ text: string; kind: 'source_reference' | 'category_example' }>
   fill: GapFill
   unitId?: string
   actionIds?: string[]
@@ -75,6 +77,7 @@ export interface CompletionCommand {
 }
 export type CompletionForwardOperation = {kind: 'gap'; command: CompletionCommand}
   | {kind: 'row'; documentId: string; baseRevision: number; blockId: string; draft: string}
+  | {kind: 'row_segments'; documentId: string; baseRevision: number; blockId: string; fields: CompletionRowField[]}
   | {kind: 'resolve_claim'; documentId: string; baseRevision: number; claimId: string; resolution: ClaimResolution}
 export type CompletionOperation = CompletionForwardOperation
   | {kind: 'restore'; documentId: string; baseRevision: number; previousDocument: ResumeCompletionDocument; operation: CompletionForwardOperation}
@@ -88,7 +91,9 @@ export interface CompletionRowEditSession {
   draft: string
   originalBlock: ResumeCompletionBlock
   tokens: Array<{ token: string; gapId: string }>
+  fields?: CompletionRowField[]
 }
+export interface CompletionRowField { id: string; value: string }
 export interface CompletionLoadResult {
   status: 'ready' | 'repair_required'
   document: ResumeCompletionDocument
@@ -147,6 +152,11 @@ export function renderCompletionHint(gap: Pick<GapField, 'template' | 'hint'>): 
   return gap.hint || COMPLETION_HINTS[gap.template]
 }
 
+/** Inline hints share the sentence's punctuation, including for historical drafts. */
+export function renderInlineCompletionHint(gap: Pick<GapField, 'template' | 'hint'>): string {
+  return renderCompletionHint(gap).trim().replace(/[。．.]+$/u, '')
+}
+
 export function gapAnswerState(document: ResumeCompletionDocument, gap: GapField) {
   const claim = document.blocks.flatMap(block => block.segments).find((segment): segment is ResumeDependentClaim =>
     segment.kind === 'dependent_claim' && segment.requiredGapIds.includes(gap.gapId))
@@ -180,9 +190,11 @@ export function escapeCompletionValue(value: string): string {
 
 export function renderCompletionPlaceholder(gap: GapField, required = false): string {
   if (gap.hint) return `【待完善：${gap.hint}】`
-  const references = gap.candidates.some(candidate => candidate.kind === 'category_example')
-    ? `；类别示例“${gap.candidates.filter(candidate => candidate.kind === 'category_example').map(candidate => candidate.text).join('/')}”，可组合且须确实完成`
-    : gap.candidates.length ? `；可参考“${gap.candidates.map(candidate => candidate.text).join('/')}”，须实际适用` : ''
+  const legacyCandidates = gap.candidates ?? []
+  const categories = legacyCandidates.filter(candidate => candidate.kind === 'category_example')
+  const references = categories.length
+    ? `；类别示例“${categories.map(candidate => candidate.text).join('/')}”，可组合且须确实完成`
+    : legacyCandidates.length ? `；可参考“${legacyCandidates.map(candidate => candidate.text).join('/')}”，须实际适用` : ''
   const omission = gap.template === 'identity_name' ? '未填写时下载省略姓名，文件使用中性名称'
     : required ? '必要信息未填齐时，下载省略整条关联结果' : `无法确认时删去“${gap.prefix}……${gap.suffix}”分句`
   return `【待完善：${gap.instruction}${references}；${gap.benefit}；${omission}】`
@@ -282,13 +294,12 @@ function validGapField(value: Record<string, unknown>, version: ResumeCompletion
   if (value.element !== template.element || typeof value.prefix !== 'string' || value.prefix.length > 1024 || (value.template !== 'identity_name' && !value.prefix) || typeof value.suffix !== 'string'
     || value.suffix.length > 1024 || /[\r\n【】<>]/u.test(value.prefix + value.suffix)
     || !shortString(value.label) || !shortString(value.instruction, 1024) || !shortString(value.benefit, 1024)
-    || /[【】]/u.test(`${value.label}${value.instruction}${value.benefit}`) || !validFill(value.fill)
-    || !Array.isArray(value.candidates) || value.candidates.length > 3) return false
+    || /[【】]/u.test(`${value.label}${value.instruction}${value.benefit}`) || !validFill(value.fill)) return false
   if (value.template !== 'metric_detail' && (value.prefix !== template.prefix || value.suffix !== template.suffix)) return false
   if (value.template === 'metric_detail' && !value.prefix.startsWith('，')) return false
-  if (!value.candidates.every(candidate => record(candidate) && ['source_reference', 'category_example'].includes(String(candidate.kind))
-    && shortString(candidate.text, 96) && !/[【】“”]/u.test(candidate.text))) return false
-  return true
+  return value.candidates === undefined || (Array.isArray(value.candidates) && value.candidates.length <= 3
+    && value.candidates.every(candidate => record(candidate) && ['source_reference', 'category_example'].includes(String(candidate.kind))
+      && shortString(candidate.text, 96) && !/[【】“”]/u.test(candidate.text)))
 }
 
 function validGap(value: Record<string, unknown>, version: ResumeCompletionDocument['schemaVersion']): value is Record<string, unknown> & ResumeGapSegment {
@@ -325,7 +336,7 @@ export function attachIdentityCompletion(document: ResumeCompletionDocument, inp
   if (collectGaps(next).some(gap => gap.kind === 'identity_gap')) return next
   const name = normalizeGapValue(input.name ?? '')
   const gap: ResumeIdentityGap = {kind: 'identity_gap', gapId: `${document.documentId}:identity:name`, detailId: 'identity:name',
-    template: 'identity_name', ...COMPLETION_TEMPLATES.identity_name, candidates: [], fill: name ? {state: 'filled', value: name, origin: 'user'} : {state: 'empty'},
+    template: 'identity_name', ...COMPLETION_TEMPLATES.identity_name, fill: name ? {state: 'filled', value: name, origin: 'user'} : {state: 'empty'},
     ...(isCompletionV4(document) ? {hint: COMPLETION_HINTS.identity_name} : {}),
     ...(input.actionIds ? {actionIds: [...input.actionIds]} : {})}
   // A known name belongs to the source header; only absent identity becomes a user gap.
@@ -380,7 +391,7 @@ export function validateCompletionDocument(value: unknown, expectedMarkdown?: st
           detailIds.add(gap.detailId!)
         }
         length += gap.prefix.length + gap.suffix.length + gap.label.length + gap.instruction.length + gap.benefit.length
-          + gap.candidates.reduce((sum, candidate) => sum + candidate.text.length, 0)
+          + (gap.candidates ?? []).reduce((sum, candidate) => sum + candidate.text.length, 0)
           + (gap.kind === 'optional_gap_clause' ? gap.retainedFacts.reduce((sum, anchor) => sum + anchor.exactText.length, 0) : 0)
           + (gap.fill.state === 'filled' ? gap.fill.value.length : 0)
         addId(gap.gapId, blockId)
@@ -521,7 +532,7 @@ export function applyCompletionCommand(document: ResumeCompletionDocument, comma
   else if (command.type === 'omit') fill = {state: 'omitted'}
   else if (command.type === 'undo' && gap.fill.state === 'omitted' && command.previousFill && validFill(command.previousFill)) fill = command.previousFill
   else return fail(issue('COMPLETION_COMMAND_INVALID', '此修改已失效，请重新编辑。', block.blockId, gap.gapId))
-  if (JSON.stringify(gap.fill) === JSON.stringify(fill)) return {ok: true, document, changed: false}
+  if (stableJsonStringify(gap.fill) === stableJsonStringify(fill)) return {ok: true, document, changed: false}
   if (fill.state === 'empty' || fill.state === 'omitted') {
     const issues = validateOmissionSafety(document, [gap.gapId])
     if (issues.length) return {ok: false, issues}
@@ -586,21 +597,16 @@ function unresolvedMarkers(document: ResumeCompletionDocument): CompletionIssue[
 
 function legacyGap(marker: string, template: Exclude<GapTemplate, 'metric_detail'>, gapId: string): ResumeGapSegment | undefined {
   const base = COMPLETION_TEMPLATES[template]
-  const gap: ResumeGapSegment = {kind: 'optional_gap_clause', gapId, template, ...base, candidates: [], fill: {state: 'empty'}, retainedFacts: []}
+  const gap: ResumeGapSegment = {kind: 'optional_gap_clause', gapId, template, ...base, fill: {state: 'empty'}, retainedFacts: []}
   if (marker === renderCompletionPlaceholder(gap)) return gap
-  if (template === 'design_deliverable') {
-    gap.candidates = ['需求文档', '页面原型', '交互流程'].map(text => ({text, kind: 'category_example'}))
-    if (marker === renderCompletionPlaceholder(gap)) return gap
-  }
-  const source = marker.match(/；可参考“([^”]+)”，须实际适用/u)
-  if (source && !['problem', 'research_problem'].includes(template)) {
-    const values = source[1].split('/')
-    if (values.length <= 3 && values.every(value => /^[\p{L}\p{M} ·-]+$/u.test(value))) {
-      gap.candidates = values.map(text => ({text, kind: 'source_reference'}))
-      if (marker === renderCompletionPlaceholder(gap)) return gap
-    }
-  }
-  return undefined
+  if (template === 'problem' || template === 'research_problem') return undefined
+  const categories = template === 'design_deliverable' && marker.match(/；类别示例“([^”]+)”，可组合且须确实完成/u)
+  const legacyValues = categories || marker.match(/；可参考“([^”]+)”，须实际适用/u)
+  if (!legacyValues) return undefined
+  const values = legacyValues[1].split('/')
+  if (values.length > 3 || !values.every(value => value.length <= 96 && /^[\p{L}\p{M} ·-]+$/u.test(value))) return undefined
+  gap.candidates = values.map(text => ({text, kind: categories ? 'category_example' : 'source_reference'}))
+  return marker === renderCompletionPlaceholder(gap) ? gap : undefined
 }
 
 export function migrateLegacyCompletion(markdown: string, options: CompletionOptions = {}): CompletionLoadResult {
@@ -686,6 +692,62 @@ export function beginRowEdit(document: ResumeCompletionDocument, blockId: string
   }
   const draft = block.prefix + block.segments.map(render).join('')
   return {documentId: document.documentId, baseRevision: document.revision, blockId, draft, originalBlock: JSON.parse(JSON.stringify(block)) as ResumeCompletionBlock, tokens}
+}
+
+/** Empty fields and their connecting phrases never enter an editable text value. */
+export function beginProtectedRowEdit(document: ResumeCompletionDocument, blockId: string): CompletionRowEditSession | undefined {
+  const session = beginRowEdit(document, blockId)
+  if (!session) return undefined
+  if (!session.tokens.length) return session
+  const fields: CompletionRowField[] = []
+  const visit = (segment: ResumeCompletionSegment | ResumeRequiredDetailGap) => {
+    if (segment.kind === 'dependent_claim') segment.parts.forEach(visit)
+    else if (segment.kind === 'text') {
+      if (/[\p{L}\p{N}]/u.test(segment.markdown)) fields.push({id: segment.segmentId, value: segment.markdown})
+    } else if (segment.fill.state === 'filled') fields.push({id: segment.gapId, value: segment.fill.value})
+  }
+  session.originalBlock.segments.forEach(visit)
+  return {...session, fields, draft: JSON.stringify(fields), tokens: []}
+}
+
+export function reconcileProtectedRowEdit(document: ResumeCompletionDocument, session: CompletionRowEditSession, fields: CompletionRowField[]): CompletionEditResult {
+  if (document.recovery) return fail(issue('COMPLETION_RECOVERY_BLOCKED', '请先恢复原始填写文档。'))
+  if (document.documentId !== session.documentId || document.revision !== session.baseRevision) return fail(issue('COMPLETION_REVISION_CONFLICT', '简历已更新，请重新打开这一行。', session.blockId))
+  const original = document.blocks.find(block => block.blockId === session.blockId)
+  if (!original || stableJsonStringify(original) !== stableJsonStringify(session.originalBlock)) return fail(issue('COMPLETION_ROW_BASE_MISMATCH', '行编辑的原始结构已变化，请重新打开。', session.blockId))
+  const expected = beginProtectedRowEdit(document, session.blockId)?.fields
+  if (!expected || !Array.isArray(fields) || fields.length !== expected.length
+    || fields.some((field, index) => !record(field) || field.id !== expected[index].id || typeof field.value !== 'string' || field.value.length > MAX_TEXT)) {
+    return fail(issue('COMPLETION_OPERATION_INVALID', '正文片段与原始版本不一致，请重新打开编辑。', session.blockId))
+  }
+  fields = fields.map(field => ({...field, value: field.value.replace(/\r\n?|[\n\u2028\u2029]/gu, ' ')}))
+  if (fields.some(field => hasCompletionFragment(field.value))) return fail(issue('COMPLETION_TOKEN_DAMAGED', '请填写实际正文。', session.blockId))
+  if (fields.every((field, index) => field.value === expected[index].value)) return {ok: true, document, changed: false}
+  const changes = new Map(fields.map(field => [field.id, field.value]))
+  const next = cloneDocument(document)
+  const block = next.blocks.find(item => item.blockId === session.blockId)!
+  const update = (segment: ResumeCompletionSegment | ResumeRequiredDetailGap) => {
+    if (segment.kind === 'dependent_claim') {
+      const before = stableJsonStringify(segment.parts)
+      segment.parts.forEach(update)
+      if (before !== stableJsonStringify(segment.parts)) delete segment.resolution
+    } else if (segment.kind === 'text') {
+      const value = changes.get(segment.segmentId)
+      if (value !== undefined && value !== segment.markdown) {segment.markdown = value; segment.origin = 'user'}
+    } else if (segment.fill.state === 'filled') {
+      const value = normalizeGapValue(changes.get(segment.gapId) ?? segment.fill.value)
+      segment.fill = value ? {state: 'filled', value, origin: 'user'} : {state: 'empty'}
+    }
+  }
+  block.segments.forEach(update)
+  seal(next, document.revision + 1)
+  const checked = validateCompletionDocument(next)
+  if (!checked.ok) return checked
+  const previous = new Set(validateOmissionSafety(document).map(item => `${item.code}:${item.blockId}:${item.gapId}`))
+  const safety = validateOmissionSafety(next).filter(item => item.blockId === session.blockId || !previous.has(`${item.code}:${item.blockId}:${item.gapId}`))
+  if (safety.length) return {ok: false, issues: safety}
+  return {ok: true, document: next, changed: true, operation: {kind: 'row_segments', documentId: document.documentId,
+    baseRevision: document.revision, blockId: session.blockId, fields: fields.map(field => ({...field}))}}
 }
 
 function occurrences(value: string, needle: string): number[] {
@@ -838,7 +900,7 @@ export function reconcileRowEdit(document: ResumeCompletionDocument, session: Co
   if (document.documentId !== session.documentId || document.revision !== session.baseRevision) return fail(issue('COMPLETION_REVISION_CONFLICT', '简历已更新，请重新打开这一行。', session.blockId))
   const original = document.blocks.find(block => block.blockId === session.blockId)
   if (!original) return fail(issue('COMPLETION_BLOCK_NOT_FOUND', '这一行已变更，请重新选择。', session.blockId))
-  if (JSON.stringify(original) !== JSON.stringify(session.originalBlock)) return fail(issue('COMPLETION_ROW_BASE_MISMATCH', '行编辑的原始结构已变化，请重新打开。', session.blockId))
+  if (stableJsonStringify(original) !== stableJsonStringify(session.originalBlock)) return fail(issue('COMPLETION_ROW_BASE_MISMATCH', '行编辑的原始结构已变化，请重新打开。', session.blockId))
   const claims = original.segments.filter((segment): segment is ResumeDependentClaim => segment.kind === 'dependent_claim')
   if (!claims.length) return reconcilePlainRowEdit(document, session, draft, idFactory)
   if (draft === session.draft) return {ok: true, document, changed: false}
@@ -938,7 +1000,7 @@ export function reconcileRowEdit(document: ResumeCompletionDocument, session: Co
 export function replayCompletionOperation(document: ResumeCompletionDocument, operation: CompletionOperation): CompletionEditResult {
   const checked = validateCompletionDocument(document)
   if (!checked.ok) return checked
-  if (!record(operation) || !['gap', 'row', 'restore', 'resolve_claim'].includes(String(operation.kind))) return fail(issue('COMPLETION_OPERATION_INVALID', '编辑操作格式无效。'))
+  if (!record(operation) || !['gap', 'row', 'row_segments', 'restore', 'resolve_claim'].includes(String(operation.kind))) return fail(issue('COMPLETION_OPERATION_INVALID', '编辑操作格式无效。'))
   if (operation.kind === 'gap') return applyCompletionCommand(document, operation.command)
   if (operation.kind === 'resolve_claim') return resolveCompletionClaim(document, operation)
   if (!shortString(operation.documentId) || !Number.isSafeInteger(operation.baseRevision) || operation.baseRevision < 0) {
@@ -946,11 +1008,16 @@ export function replayCompletionOperation(document: ResumeCompletionDocument, op
   }
   if (operation.documentId !== document.documentId || operation.baseRevision !== document.revision) return fail(issue('COMPLETION_REVISION_CONFLICT', '简历已更新，无法重放旧编辑。'))
   if (operation.kind === 'restore') {
-    if (!record(operation.operation) || !['gap', 'row', 'resolve_claim'].includes(String(operation.operation.kind))) return fail(issue('COMPLETION_RESTORE_INVALID', '只能撤回一次明确的编辑操作。'))
+    if (!record(operation.operation) || !['gap', 'row', 'row_segments', 'resolve_claim'].includes(String(operation.operation.kind))) return fail(issue('COMPLETION_RESTORE_INVALID', '只能撤回一次明确的编辑操作。'))
     const forward = replayCompletionOperation(operation.previousDocument, operation.operation)
-    if (!forward.ok || JSON.stringify(forward.document) !== JSON.stringify(document)) return fail(issue('COMPLETION_RESTORE_INVALID', '无法核对要撤回的编辑，原稿已保留。'))
+    if (!forward.ok || stableJsonStringify(forward.document) !== stableJsonStringify(document)) return fail(issue('COMPLETION_RESTORE_INVALID', '无法核对要撤回的编辑，原稿已保留。'))
     const next = seal(cloneDocument(operation.previousDocument), document.revision + 1)
     return {ok: true, document: next, changed: true, operation}
+  }
+  if (operation.kind === 'row_segments') {
+    const session = beginProtectedRowEdit(document, operation.blockId)
+    if (!session) return fail(issue('COMPLETION_BLOCK_NOT_FOUND', '原始编辑行不存在。', operation.blockId))
+    return reconcileProtectedRowEdit(document, session, operation.fields)
   }
   if (!shortString(operation.blockId) || typeof operation.draft !== 'string' || operation.draft.length > MAX_TEXT) {
     return fail(issue('COMPLETION_OPERATION_INVALID', '整行编辑内容无效。'))

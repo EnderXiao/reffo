@@ -104,6 +104,22 @@ const returnCard: HomeCardItem = {
 }
 
 describe('结果页', () => {
+  test('岗位分析页有待同步草稿时可以退出生成', () => {
+    const backHome = jest.fn()
+    render(<PageView {...model} progress={{...model.progress, optimized: 'failed', interview: 'pending'}}
+      completionSaveStatus='failed' handleBackHome={backHome} />)
+    fireEvent.click(screen.getByText('退出生成'))
+    expect(backHome).toHaveBeenCalledTimes(1)
+  })
+
+  test('同步失败后仍能从岗位分析页打开简历并重试同步', async () => {
+    const retry = jest.fn().mockResolvedValue(undefined)
+    render(<PageView {...model} completionSaveStatus='failed' retryCompletionSave={retry} />)
+    fireEvent.click(screen.getByLabelText('最佳简历'))
+    fireEvent.click(await screen.findByText('重试同步'))
+    expect(retry).toHaveBeenCalledTimes(1)
+  })
+
   test('从卡片返回先退场结果内容，再执行页面缩卡', () => {
     jest.useFakeTimers()
     Object.defineProperty(document, 'startViewTransition', {
@@ -170,7 +186,7 @@ describe('结果页', () => {
     expect(screen.queryByText('是否有更多团队管理经历？')).toBeNull()
   })
 
-  test('默认三项差距和策略，完整列表可展开再收起', () => {
+  test('差距最多五项可展开再收起，策略精选三项', () => {
     const current: ProcessResult = {...result, matching: {...result.matching,
       weakness_details: Array.from({length: 5}, (_, index) => ({id: `G${index}`, priority: 'medium', is_required: false,
         weakness: `具体差距${index + 1}`, evidence_type: 'direct_missing', evidence: '', suggestion: ''})),
@@ -181,25 +197,26 @@ describe('结果页', () => {
     expect(screen.queryByText('具体差距4')).toBeNull()
     expect(screen.queryByText('具体策略4')).toBeNull()
     fireEvent.click(screen.getByRole('button', {name: '查看全部 5 项差距'}))
-    fireEvent.click(screen.getByRole('button', {name: '查看全部 5 条策略'}))
+    expect(screen.queryByRole('button', {name: '查看全部 5 条策略'})).toBeNull()
     expect(screen.getByText('具体差距5')).toBeTruthy()
-    expect(screen.getByText('具体策略5')).toBeTruthy()
+    expect(screen.queryByText('具体策略5')).toBeNull()
     fireEvent.click(screen.getByRole('button', {name: '收起其他差距'}))
     expect(screen.queryByText('具体差距4')).toBeNull()
   })
 
-  test('超过三项的必要资格仍全部可见', () => {
+  test('超过三项的必要资格通过额外汇总保持可见', () => {
     const current: ProcessResult = {...result, matching: {...result.matching,
       weakness_details: Array.from({length: 5}, (_, index) => ({id: `G${index}`, priority: 'medium', is_required: index > 0,
         weakness: `资格判断${index}`, evidence_type: 'direct_missing', evidence: '', suggestion: ''})),
     }}
     render(<PageView {...model} result={current} />)
     for (const index of [1, 2, 3, 4]) expect(screen.getByText(`资格判断${index}`)).toBeTruthy()
-    expect(screen.getAllByText('必要条件')).toHaveLength(4)
+    expect(screen.getAllByText('必要条件')).toHaveLength(3)
+    expect(screen.getByText('还需核对以下必要条件')).toBeTruthy()
     expect(screen.queryByText('资格判断0')).toBeNull()
   })
 
-  test('逐项展开真实依据和表达建议，画像默认收起且位于策略之后', () => {
+  test('画像直接展示在差距分析之前，依据和表达建议仍可逐项展开', () => {
     const source = '参与 Node.js 1.5 验收；仅负责部分模块，尚未上线。'
     const current: ProcessResult = {...result, matching: {...result.matching,
       requirement_analysis: requirementAnalysisFixture,
@@ -210,7 +227,10 @@ describe('结果页', () => {
     }}
     render(<PageView {...model} result={current} />)
     expect(screen.queryByText(source)).toBeNull()
-    expect(screen.queryByRole('region', {name: '岗位理想候选人画像'})).toBeNull()
+    const portrait = screen.getByRole('region', {name: '岗位理想候选人画像'})
+    expect(portrait.compareDocumentPosition(screen.getByText('差距分析')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByRole('button', {name: '了解岗位画像'})).toBeNull()
+    expect(screen.queryByRole('button', {name: '收起详情'})).toBeNull()
     const gap = screen.getByText('交付阶段尚未覆盖上线').closest('li')!
     fireEvent.click(within(gap).getByRole('button', {name: '查看依据与建议'}))
     expect(within(gap).getByText(source).tagName).toBe('BLOCKQUOTE')
@@ -221,10 +241,15 @@ describe('结果页', () => {
     expect(within(strategy).getByText('表达示例')).toBeTruthy()
     expect(within(strategy).getByText('此处为表达建议，实际内容请查看相契简历。')).toBeTruthy()
     expect(within(strategy).queryByText('已落实')).toBeNull()
-    const portraitToggle = screen.getByRole('button', {name: '了解岗位画像'})
-    expect(screen.getByText('优化策略').compareDocumentPosition(portraitToggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    fireEvent.click(portraitToggle)
-    expect(screen.getByRole('region', {name: '岗位理想候选人画像'})).toBeTruthy()
+  })
+
+  test('已完成结果的画像缺失时保留板块并显示原因', () => {
+    const current: ProcessResult = {...result, matching: {...result.matching,
+      requirement_analysis: {...requirementAnalysisFixture, portrait: null, portraitStatus: 'insufficient_job'}}}
+    render(<PageView {...model} result={current} />)
+    const portrait = screen.getByRole('region', {name: '岗位理想候选人画像'})
+    expect(portrait.compareDocumentPosition(screen.getByText('差距分析')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(portrait).getByText('当前岗位描述未提供足够的核心职责，暂时无法形成候选人画像')).toBeTruthy()
   })
 
   test('进入面试建议 tab 时仅渲染稳定原文引用，不展示全文JD', () => {
@@ -290,6 +315,19 @@ describe('结果页', () => {
 
     expect(handleRetryStage).not.toHaveBeenCalled()
     expect(within(resumeTab).getByText('步骤正在生成中')).toBeTruthy()
+  })
+
+  test('简历就绪时保留完成入口，面试建议独立显示生成中', () => {
+    const handleComplete = jest.fn()
+    const handleRetryStage = jest.fn()
+    render(<PageView {...model} handleComplete={handleComplete} handleRetryStage={handleRetryStage}
+      progress={{...model.progress, interview: 'pending'}} />)
+
+    fireEvent.click(screen.getByLabelText('面试建议'))
+    expect(screen.getByText('正在生成面试建议，可以先查看简历')).toBeTruthy()
+    expect(handleRetryStage).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('完成'))
+    expect(handleComplete).toHaveBeenCalledTimes(1)
   })
 
   test('每个故事完整显示各自的讲述方案，引用独立保留', () => {
@@ -398,7 +436,7 @@ describe('策略与生成正文的对应', () => {
     await waitFor(() => expect(container.querySelector('.reffo-result__markdown-line--located')?.textContent)
       .toContain('参与核心业务系统开发并完成模块验收。'))
     await waitFor(() => expect(document.activeElement?.className).toContain('reffo-result__markdown-line--located'))
-    expect(screen.getByRole('status').textContent).toContain('已定位：项目经历 · 业务系统')
+    expect(screen.queryByText(/已定位/)).toBeNull()
   })
 
   test('正文改变后隐藏原落地说明和引用，仍可阅读生成时的建议', () => {
@@ -429,7 +467,7 @@ describe('策略与生成正文的对应', () => {
   })
 })
 
-test('简历更新后面试标旧版本，复用面试更新入口', () => {
+test('简历更新后仍展示原版面试建议和版本说明', () => {
   const document = {...createPlainCompletionDocument('# 测试用户\n\n完成真实项目交付', {documentId: 'interview-version'}), revision: 2}
   const current: ProcessResult = {...result, optimized: {...result.optimized, completion_document: document, optimized_resume: serializeDraft(document)},
     interview: {...result.interview, based_on_document: {documentId: document.documentId, revision: 1}}}
@@ -437,8 +475,8 @@ test('简历更新后面试标旧版本，复用面试更新入口', () => {
   render(<PageView {...model} result={current} handleRetryStage={retry} />)
   fireEvent.click(screen.getByLabelText('面试建议'))
   expect(screen.getByText('简历已更新，以下建议基于较早版本。')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', {name: '按当前稿更新面试建议'}))
-  expect(retry).toHaveBeenCalledWith('interview')
+  expect(screen.queryByRole('button', {name: '按当前稿更新面试建议'})).toBeNull()
+  expect(retry).not.toHaveBeenCalled()
 })
 
 

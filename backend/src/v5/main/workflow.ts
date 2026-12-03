@@ -10,13 +10,12 @@ import { createHarnessEventBus, type HarnessEventBus } from '@/harness/event-bus
 import { createHarnessEvent } from '@/harness/events'
 import { createDigest, type RunContext, type StepExecutionContext } from '@/harness/run-context'
 import { runHarnessedRequest, type HarnessedRequestContext } from '@/harness/harnessed-request'
-import { runStep, StepRunError, type StepRunSnapshot } from '@/harness/run-step'
+import { runStep, StepRunError, StepTimeoutError, type StepRunSnapshot } from '@/harness/run-step'
 import { logHarnessEvent } from '@/harness/subscribers/log-subscriber'
 import { PersistenceSubscriber } from '@/harness/subscribers/persistence-subscriber'
 import { TraceSubscriber } from '@/harness/subscribers/trace-subscriber'
 import type { LlmProvider } from '@/providers/llm-provider'
 import {fallbackLlmProvider} from '@/providers/fallback-provider'
-import { BudgetAwareThinkingProvider } from '@/providers/budget-aware-thinking-provider'
 import { env } from '@/config/env'
 import { assertV5ProductionWorkflow } from '@/config/v5-release'
 import { buildRequirementAnalysis } from '@/v5/targeting/presentation'
@@ -104,7 +103,7 @@ import { buildInterviewContext } from '@/v5/interview-context'
 import type { V5PromptComponent } from '@/v5/prompts'
 import { JOB_TARGETING_POLICY, type JobFitMap, type TargetedJobExtraction } from '@/v5/targeting/contracts'
 import { buildJobTargets, validateTargetedJobExtraction } from '@/v5/targeting/profile'
-import {prepareTargetedSignalRepair} from '@/v5/targeting/extraction-repair'
+import {hasReadableJobSource, recoverJobExtractionFromSource} from '@/v5/targeting/job-source-recovery'
 import { compactTargetingResume, coreTaskEvidence, projectLegacyMatch, targetingEvidenceScores, validateJobFitMap } from '@/v5/targeting/fit'
 import { repairJobFitMap } from '@/v5/targeting/fit-repair'
 import {MatchingResourceBudget, MATCHING_STEP_TIMEOUT_MS} from '@/v5/targeting/matching-budget'
@@ -157,6 +156,7 @@ export interface V5MatchingCheckpoint {
   extraction: V5ResumeExtractionResult
   canonicalJobDocument: V5ResumeExtractionResult['canonicalSourceDocument']
   jobCandidate: JobExtractionCandidate | TargetedJobExtraction
+  jobExtractionMode?: 'source_recovery'
   jobRequirementBundle: V5WorkflowResult['jobRequirementBundle']
   matchAnalysis: V5MatchAnalysis
   matchScore: V5WorkflowResult['matchScore']
@@ -378,6 +378,10 @@ function unwrapStepRunError(error: unknown) {
 
 function normalizeBlockedError(error: unknown): V5WorkflowBlockedError {
   const cause = unwrapStepRunError(error)
+  if (cause instanceof StepTimeoutError) {
+    return new V5WorkflowBlockedError({code: 'V5_WORKFLOW_TIMEOUT', state: 'provider_failure',
+      message: cause.message, retryable: true, httpStatus: 503})
+  }
   if (cause instanceof V5PluginExecutionError) {
     if (cause.code === 'PLUGIN_TIMEOUT' || cause.code === 'PLUGIN_CANCELLED') {
       return new V5WorkflowBlockedError({
@@ -490,8 +494,6 @@ export { V5WorkflowBlockedError } from '@/v5/errors'
 export class V5ResumeOptimizationWorkflow {
   private readonly provider?: LlmProvider
   private readonly judgeProvider?: LlmProvider
-  /** 当前请求的共享剩余时间预算；仅供 BudgetAwareThinkingProvider 读取。 */
-  private thinkingBudgetRemainingMs: (() => number) | null = null
   private readonly resumeExtractionCache?: TrustedResumeExtractionCache
   private readonly eventBus: HarnessEventBus
   private readonly pluginOverrides: V5WorkflowOptions['pluginOverrides']
@@ -503,15 +505,8 @@ export class V5ResumeOptimizationWorkflow {
   private readonly onTargetingAnalysis?: V5WorkflowOptions['onTargetingAnalysis']
 
   constructor(options: V5WorkflowOptions = {}) {
-    // 剩余预算低于阈值时自动关闭 thinking：串行调用链在预算告急时
-    // 继续开推理模式几乎必然超时，改用非推理模式保住交付。
-    const budgetAware = (provider: LlmProvider | undefined): LlmProvider | undefined => (
-      provider
-        ? new BudgetAwareThinkingProvider(provider, () => this.thinkingBudgetRemainingMs?.() ?? Number.POSITIVE_INFINITY)
-        : provider
-    )
-    this.provider = budgetAware(options.provider)
-    this.judgeProvider = budgetAware(options.judgeProvider ?? options.provider)
+    this.provider = options.provider
+    this.judgeProvider = options.judgeProvider ?? options.provider
     this.resumeExtractionCache = options.resumeExtractionCache
     this.eventBus = options.eventBus ?? (options.enableDefaultSubscribers === false ? createHarnessEventBus() : createDefaultEventBus())
     this.pluginOverrides = options.pluginOverrides
@@ -547,7 +542,6 @@ export class V5ResumeOptimizationWorkflow {
     const runtime = this.createRuntime(input.workflowTimeoutMs ?? 300000, harness, input.signal)
     const { runContext } = runtime
     const remaining = runtime.context.remainingMs
-    this.thinkingBudgetRemainingMs = remaining
     const setState = (next: ResumeAgentState) => runtime.setState(next)
 
     await this.eventBus.publish(createHarnessEvent({
@@ -684,7 +678,6 @@ export class V5ResumeOptimizationWorkflow {
   ): Promise<{runId: string; preparation: InterviewPreparation; stepStatuses: StepRunSnapshot[]}> {
     const runtime = this.createRuntime(timeoutMs, harness, signal)
     const {runContext} = runtime
-    this.thinkingBudgetRemainingMs = runtime.context.remainingMs
     const stepStatuses = harness.steps
     await this.eventBus.publish(createHarnessEvent({
       type: 'workflow.started', runId: runContext.runId, requestId: runContext.requestId,
@@ -751,7 +744,6 @@ export class V5ResumeOptimizationWorkflow {
     const runtime = this.createRuntime(input.workflowTimeoutMs ?? 600000, harness, input.signal)
     const { runContext, manifest: pluginManifest } = runtime
     const remaining = runtime.context.remainingMs
-    this.thinkingBudgetRemainingMs = remaining
     const steps = harness.steps
     let entryWritingRecord: V5WorkflowResult['entryWriting']
     let deliveryMarkdown: string | undefined
@@ -794,6 +786,10 @@ export class V5ResumeOptimizationWorkflow {
           run: async (_context, workflowInput: V5WorkflowInput) => {
             const normalizedResume = canonicalizeSourceDocument(workflowInput.resumeMarkdown, resume.extraction?.canonicalSourceDocument.documentId)
             const normalizedJob = canonicalizeSourceDocument(workflowInput.jobDescription, resume.matching?.canonicalJobDocument.documentId)
+            if (this.jobTargetingPolicy && !hasReadableJobSource(normalizedJob.canonicalDocument)) {
+              throw new V5WorkflowBlockedError({code: 'V5_JOB_SOURCE_UNREADABLE', state: 'blocked_input_validation',
+                message: '未读取到可用的岗位描述，请补充 JD 文本。'})
+            }
             if (normalizedResume.canonicalDocument.blocks.length === 0 || normalizedJob.canonicalDocument.blocks.length === 0) {
               throw new V5WorkflowBlockedError({
                 code: 'CANONICAL_INPUT_EMPTY',
@@ -844,6 +840,7 @@ export class V5ResumeOptimizationWorkflow {
       if (!resume.extraction) await input.onAnalysisSucceeded?.()
 
       await setState('job_extracting')
+      let jobExtractionMode = resume.matching?.jobExtractionMode
       const jobCandidate = await runtime.execute({
         plugin: {
           id: 'job-extraction',
@@ -864,16 +861,37 @@ export class V5ResumeOptimizationWorkflow {
                   sourcedContext: [],
                   ...(this.jobTargetingPolicy ? { jobTargetingPolicy: this.jobTargetingPolicy } : {}),
                 })
-                if (this.jobTargetingPolicy) return this.runRepairableStage<TargetedJobExtraction>({
-                  component: 'P02', repairComponent: 'P02R', envelope, stepContext,
-                  documentIds: [jobDocument.canonicalDocument.documentId],
-                  validate: value => validateTargetedJobExtraction(jobDocument.canonicalDocument, value),
-                  prepareRepair: (current, issues) => {
-                    const repair = prepareTargetedSignalRepair(current, issues)
-                    return repair ? {...repair, envelope} : null
-                  },
-                  onResolution: resolution => stageResolutions.push({component: 'P02', ...resolution}),
-                })
+                if (this.jobTargetingPolicy) {
+                  const document = jobDocument.canonicalDocument
+                  let draft: unknown
+                  let triggerIssueCodes: string[]
+                  try {
+                    const result = await runV5StructuredStage<TargetedJobExtraction>({component: 'P02', envelope,
+                      options: {provider: this.provider, eventBus: this.eventBus, stepContext,
+                        inputDocumentIds: [document.documentId], recoverMalformedOutput: false}})
+                    const checked = validateTargetedJobExtraction(document, result.value)
+                    if (checked.passed) {
+                      stageResolutions.push({component: 'P02', origin: 'primary', repairCount: 0, triggerIssueCodes: []})
+                      return checked.value ?? result.value
+                    }
+                    draft = checked.value ?? result.value
+                    triggerIssueCodes = checked.issues.filter(issue => issue.severity === 'error').map(issue => issue.code)
+                  } catch (error) {
+                    stepContext.signal?.throwIfAborted()
+                    if (!(error instanceof V5StructuredOutputError) && !(error instanceof V5PromptBudgetError)) throw error
+                    if (error instanceof V5StructuredOutputError && error.code === 'V5_SCHEMA_VALIDATION_FAILED') draft = error.unsafeOutput
+                    triggerIssueCodes = [error.code]
+                  }
+                  const recovered = recoverJobExtractionFromSource(document, draft)
+                  jobExtractionMode = 'source_recovery'
+                  const issueCodes = [...new Set(triggerIssueCodes)]
+                  stageResolutions.push({component: 'P02', origin: 'deterministic_fallback', repairCount: 0, triggerIssueCodes: issueCodes})
+                  await this.eventBus.publish(createHarnessEvent({type: 'evaluation.completed', runId: stepContext.runId,
+                    requestId: stepContext.requestId, stepRunId: stepContext.stepRunId, attemptId: stepContext.attemptId,
+                    payload: {evaluatorName: 'job_source_recovery', component: 'P02', passed: true, issueCodes,
+                      requirementCount: recovered.requirementCandidates.length}}))
+                  return recovered
+                }
                 return this.runRepairableStage<JobExtractionCandidate>({
                   component: 'P02',
                   repairComponent: 'P02R',
@@ -892,7 +910,8 @@ export class V5ResumeOptimizationWorkflow {
         input,
       })
       const resumeEvidenceBundle = resumeResult.resumeEvidenceBundle
-      const jobRequirementBundle = buildJobRequirementBundle(jobDocument.canonicalDocument, jobCandidate)
+      const jobRequirementBundle = buildJobRequirementBundle(jobDocument.canonicalDocument, jobCandidate,
+        {sourceRecovery: jobExtractionMode === 'source_recovery'})
       const targetedCandidate = this.jobTargetingPolicy && 'jobSuccessProfile' in jobCandidate ? jobCandidate as TargetedJobExtraction : undefined
       if (this.jobTargetingPolicy && !targetedCandidate) throw new Error('JOB_TARGETING_PROFILE_MISSING')
       const jobTargets = targetedCandidate ? buildJobTargets(targetedCandidate, jobRequirementBundle) : []
@@ -921,7 +940,10 @@ export class V5ResumeOptimizationWorkflow {
                   const matchingProvider = resourceBudget.bind(this.provider ?? fallbackLlmProvider)
                   const { candidatePortrait: _presentationOnly, ...matchingProfile } = targetedCandidate.jobSuccessProfile
                   const matchingPayload = {jobTargetingPolicy: JOB_TARGETING_POLICY, jobSuccessProfile: matchingProfile,
-                    targets: jobTargets, resumeContext: compactTargetingResume(buildModelSafeResumeEvidenceBundle(resumeEvidenceBundle))}
+                    targets: jobTargets, resumeContext: compactTargetingResume(buildModelSafeResumeEvidenceBundle(resumeEvidenceBundle)),
+                    ...(jobExtractionMode ? {jobExtractionMode, canonicalJobDocument: {blocks: jobDocument.canonicalDocument.blocks
+                      .filter(block => !block.inputRiskFlags.length)
+                      .map(({sourceBlockId, text}) => ({sourceBlockId, text}))}} : {})}
                   jobFitMap = await this.runRepairableStage<JobFitMap>({
                     component: 'P03', repairComponent: 'P03R', stepContext, provider: matchingProvider,
                     documentIds: [sourceDocument.canonicalDocument.documentId, jobDocument.canonicalDocument.documentId],
@@ -967,7 +989,7 @@ export class V5ResumeOptimizationWorkflow {
       })
       matchAnalysis.actionPlan ??= buildEditorialActionLedger({resume: resumeEvidenceBundle, match: matchAnalysis})
       const actionPlan = matchAnalysis.actionPlan
-      const matchScore = calculateV5MatchScore({ resume: resumeEvidenceBundle, job: jobRequirementBundle, match: matchAnalysis })
+      const matchScore = calculateV5MatchScore({resume: resumeEvidenceBundle, job: jobRequirementBundle, match: matchAnalysis})
       if (targetedCandidate && !jobFitMap) throw new Error('JOB_TARGETING_FIT_MAP_MISSING')
       const targeting = targetedCandidate && jobFitMap ? { profile: targetedCandidate.jobSuccessProfile, targets: jobTargets, fit: jobFitMap } : undefined
       if (targeting) await this.onTargetingAnalysis?.(targeting)
@@ -989,6 +1011,7 @@ export class V5ResumeOptimizationWorkflow {
           state: 'matched', runId: runContext.runId, stepStatuses: steps,
           input: { resumeMarkdown: input.resumeMarkdown, jobDescription: input.jobDescription },
           extraction: resume.extraction, canonicalJobDocument: jobDocument.canonicalDocument, jobCandidate, jobRequirementBundle, matchAnalysis, matchScore, jobFitMap,
+          ...(jobExtractionMode ? {jobExtractionMode} : {}),
           decisionDiagnostics: {version: 'workflow-decisions-v1', stageResolutions, sourceSelection: [], entryCorrections: [], recoveredEntryIds: [], fullRewriteApplied: false},
           ...(targetedCandidate ? { requirementAnalysis: buildRequirementAnalysis(targetedCandidate, jobDocument.canonicalDocument) } : {}),
         }
@@ -1197,7 +1220,7 @@ export class V5ResumeOptimizationWorkflow {
                     resume: resumeEvidenceBundle, policy: generationPolicy, previewEntryId: entry.entryId })
                   journal.preview(entry.entryId, brief.order, preview.deliveryParagraphs.get(entry.entryId) ?? [])
                 } catch { /* Invalid previews stay private; final compilation diagnoses them. */ }
-              }) : undefined
+              }, undefined, new Set(entryPlan.entries.filter(entry => entry.slot.kind !== 'business_bullet').map(entry => entry.entryId))) : undefined
               await setState('drafting')
               const writerStep = await runStep({
                 runContext, eventBus: this.eventBus, stepName: 'v5_p06c_supported_writer',
@@ -1218,6 +1241,8 @@ export class V5ResumeOptimizationWorkflow {
                     }
                     if (entryPlan) {
                       const corrected = await writeValidatedEntries({ plan: entryPlan, write, recoverEntry: safeRecoveredEntry,
+                        canCorrect: () => remaining() > 0
+                          && performance.now() < (stepContext.deadlineMonotonicMs ?? Infinity),
                         onDecision: decision => entryCorrections.push(decision),
                         validate: output => {
                           const compiled = compileEntryWriting({ output, entryPlan, resume: resumeEvidenceBundle, policy: generationPolicy, documentId: `completion:${runContext.runId}` })
@@ -1225,11 +1250,24 @@ export class V5ResumeOptimizationWorkflow {
                             plan: compiled.renderingPlan, policy: generationPolicy, gateMode: 'relaxed_release',
                             textPolicy: 'supported_writing_v1', skillPolicy: writingPlan.skillPolicy,
                             entryParagraphPaths: compiled.entryParagraphPaths })
-                          if (!validation.passed) throw new SupportedWritingError(validation.issues)
+                          if (!validation.passed) throw new SupportedWritingError(
+                            compiled.locateFinalWritingIssues(validation.issues))
                           assertEntryDeliveryProjection(compiled.artifact, validation.value)
                           return { ...compiled, validation }
                         },
                       })
+                      for (const recovery of corrected.result.fixedEditorialRecoveries) {
+                        entryCorrections.push({attempt: 0, entryId: null, locationKind: 'fixed',
+                          reason: 'fixed_block_cleanup', detectedAt: 'compiler', disposition: 'local_recovery',
+                          outcome: 'validated', issueCodes: ['WRITER_EDITORIAL_LEAK'], issueSubcodes: recovery.ruleIds})
+                      }
+                      const editorialDecisions = entryCorrections.filter(decision => decision.issueCodes.includes('WRITER_EDITORIAL_LEAK'))
+                      if (editorialDecisions.length) await this.eventBus.publish(createHarnessEvent({
+                        type: 'writing.validation.observed', runId: runContext.runId, requestId: runContext.requestId,
+                        stepRunId: stepContext.stepRunId, attemptId: stepContext.attemptId,
+                        payload: {version: 'writing-recovery-v1', code: 'WRITER_EDITORIAL_LEAK', passed: true,
+                          decisions: editorialDecisions},
+                      }))
                       recoveredEntryIds = corrected.recoveredEntryIds ?? []
                       return { ...corrected.result, repairAttempts: corrected.repairAttempts }
                     }
@@ -2087,7 +2125,7 @@ export class V5ResumeOptimizationWorkflow {
           options: {
             provider: this.provider,
             eventBus: this.eventBus,
-            stepContext: input.stepContext,
+            stepContext: {...input.stepContext, sourceShardIndex: chunkIndex},
             inputDocumentIds: [chunk.documentId],
           },
         })
@@ -2239,7 +2277,7 @@ export class V5ResumeOptimizationWorkflow {
           options: {
             provider: this.provider,
             eventBus: this.eventBus,
-            stepContext: input.stepContext,
+            stepContext: {...input.stepContext, sourceShardIndex: primary.chunkIndex},
             inputDocumentIds: [chunk.documentId],
             repairAttempt: 1,
           },

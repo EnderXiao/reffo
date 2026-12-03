@@ -1,10 +1,12 @@
+import {randomUUID} from 'node:crypto'
+import {V5_THINKING_MODE} from '@/config/deepseek-thinking'
 import {currentInterviewSnapshot, interviewGenerationBasis, savedInterviewGenerationBasis} from '@/v5/current-interview-snapshot'
 import type {ResumeHistoryRecord} from '@/types'
 import type { StepRunSnapshot } from '@/harness/run-step'
 import { createCanonicalDigest, createDigest } from '@/harness/run-context'
 import { env } from '@/config/env'
 import { v5ReleaseWorkflowOptions } from '@/config/v5-release'
-import { V5CheckpointError, V5CheckpointRepository } from '@/repositories/v5-checkpoint-repository'
+import { V5CheckpointError, V5CheckpointRepository, V5_CHECKPOINT_TTL_MS } from '@/repositories/v5-checkpoint-repository'
 import {
   V5AnalysisCacheRepository,
   type V5AnalysisCacheResultStatus,
@@ -19,6 +21,9 @@ import {validateCompletionDocument, isCompletionV4, serializeDraft} from '@/shar
 import { createTrustedResumeExtractionCache } from '@/v5/resume-extraction-cache'
 import { V5ResumeOptimizationWorkflow, type V5MatchingCheckpoint } from '@/v5/main/workflow'
 import { toResumeAnalysis, toMatchAnalysis, toLegacyMvpProcessResponse, toInterviewPreparation } from '@/v5/main/compatibility'
+import {resolveRequirementAnalysis} from '@/job-analysis/portrait'
+import {isV5ProductDeliverable} from '@/v5/delivery-gate'
+import {V5WorkflowBlockedError} from '@/v5/errors'
 import { V5_WORKFLOW_VERSION, type V5ResumeExtractionResult, type V5WorkflowResult } from '@/v5/types'
 import type { ResumeAnalysis, InterviewSuggestions } from '@/types'
 import manifest from '@/v5/prompts/manifest.json'
@@ -26,6 +31,7 @@ import { deliveredResumeMarkdown } from '@/v5/delivery-markdown'
 import { ENTRY_WRITING_POLICY, SKELETON_POLICY_VERSION } from '@/v5/writing/entries'
 import { V5_PROMPT_BUDGET_VERSION, V5_PROMPT_MAX_OUTPUT_TOKENS } from '@/v5/prompt-compiler'
 import {MATCHING_REQUEST_TIMEOUT_MS} from '@/v5/targeting/matching-budget'
+import {generateLandingRecommendations, type LandingGeneratedJob} from '@/services/landing-recommendation'
 
 export const V5_ANALYSIS_CACHE_VERSION = 'v5-analysis-result-cache-v1'
 
@@ -65,8 +71,8 @@ function extractionCacheFingerprints() {
     providerConfigFingerprint: createDigest({
       endpoint: env.OPENAI_BASE_URL,
       model: env.AI_MODEL,
-      thinking: env.DEEPSEEK_THINKING_MODE,
-      extractionThinking: env.DEEPSEEK_P01_THINKING_MODE,
+      thinking: V5_THINKING_MODE,
+      extractionThinking: V5_THINKING_MODE,
       structuredOutput: env.V5_STRUCTURED_OUTPUT_MODE,
     }),
   }
@@ -112,6 +118,7 @@ interface ResumeCheckpoint {
 interface MatchingCheckpoint {
   kind: 'matching'
   resumeToken: string
+  landingRecommendationOptionToken?: string
   sourceDigest?: string
   stageFingerprint?: string
   checkpoint: V5MatchingCheckpoint
@@ -139,6 +146,17 @@ export interface AnalyzeRequestOptions {
   onCacheMiss?: () => Promise<void>
 }
 
+interface LandingRecommendationsResponse {
+  mode: 'model' | 'local'
+  recommendation_id: string
+  expires_at: string
+  jobs: Array<Pick<LandingGeneratedJob, 'id' | 'title' | 'company' | 'location' | 'experience' |
+    'summary' | 'responsibilities' | 'requirements' | 'bonus' | 'cardSummary' | 'keywords' | 'accent'> &
+    {recommendation_option_token: string}>
+}
+
+const landingRecommendationJobs = new Map<string, ReturnType<typeof generateLandingRecommendations>>()
+
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new V5CheckpointError()
   return value as Record<string, unknown>
@@ -152,6 +170,24 @@ function checkpoint(value: unknown): Checkpoint {
   if (row.kind !== 'resume' && row.kind !== 'matching') throw new V5CheckpointError()
   // 只读取服务端写入的私有存储；HTTP 传入的是随机句柄而非证据对象。
   return row as unknown as Checkpoint
+}
+
+function isReusableGenerationResult(value: unknown): value is V5WorkflowResult {
+  if (!value || typeof value !== 'object') return false
+  const result = value as V5WorkflowResult
+  return isV5ProductDeliverable(result)
+    && (!result.completionDocument || validateCompletionDocument(result.completionDocument, result.deliveryMarkdown).ok)
+}
+
+function assertGenerationDeliverable(result: V5WorkflowResult) {
+  if (!isV5ProductDeliverable(result)) toLegacyMvpProcessResponse(result)
+  if (result.completionDocument && !validateCompletionDocument(result.completionDocument, result.deliveryMarkdown).ok) {
+    const error = new V5WorkflowBlockedError({
+      code: 'V5_COMPLETION_DOCUMENT_INVALID', state: 'blocked_fact_validation', message: '生成的填写结构与简历正文不一致。',
+    })
+    error.runId = result.runId
+    throw error
+  }
 }
 
 type StageWorkflow = Pick<V5ResumeOptimizationWorkflow, 'extractResume' | 'matchResume' | 'generateResume' | 'prepareInterview'>
@@ -212,6 +248,64 @@ export class V5SingleStepAdapter {
     }
   }
 
+  async createLandingRecommendations(source: string): Promise<LandingRecommendationsResponse> {
+    const sourceDigest = canonicalizeSourceDocument(source, 'stage-source').canonicalDocument.sha256
+    const task = landingRecommendationJobs.get(sourceDigest) ?? generateLandingRecommendations(source)
+    landingRecommendationJobs.set(sourceDigest, task)
+    let generated
+    try {
+      generated = await task
+    } finally {
+      if (landingRecommendationJobs.get(sourceDigest) === task) landingRecommendationJobs.delete(sourceDigest)
+    }
+
+    const recommendationId = randomUUID()
+    const expiresAt = new Date(Date.now() + V5_CHECKPOINT_TTL_MS).toISOString()
+    const jobs = await Promise.all(generated.jobs.map(async job => {
+      const optionToken = await this.repository.save('guest', {
+        kind: 'landing_job_option', sourceDigest, optionId: job.id, jdHash: createDigest(job.jdText), expiresAt, job,
+      })
+      return {
+        id: job.id,
+        title: job.title,
+        company: job.company,
+        location: job.location,
+        experience: job.experience,
+        summary: job.summary,
+        responsibilities: job.responsibilities,
+        requirements: job.requirements,
+        bonus: job.bonus,
+        cardSummary: job.cardSummary,
+        keywords: job.keywords,
+        accent: job.accent,
+        recommendation_option_token: optionToken,
+      }
+    }))
+    return {recommendation_id: recommendationId, expires_at: expiresAt, jobs, mode: generated.mode}
+  }
+
+  private async landingRecommendationOption(structured: unknown, optionToken: unknown) {
+    const {stored, token: resumeToken} = await this.resume(structured, 'guest')
+    const row = await this.repository.load(optionToken, 'guest')
+    const option = record(row.payload)
+    const now = Date.now()
+    if (option.kind !== 'landing_job_option'
+      || (option.resumeToken !== undefined && option.resumeToken !== resumeToken)
+      || (option.resumeDigest !== undefined && option.resumeDigest !== stored.resumeDigest)
+      || option.sourceDigest !== (stored.sourceDigest ?? canonicalizeSourceDocument(stored.source, 'stage-source').canonicalDocument.sha256)
+      || typeof option.expiresAt !== 'string' || Date.parse(option.expiresAt) <= now
+      || !Number.isFinite(Date.parse(option.expiresAt))) throw new V5CheckpointError()
+    const job = record(option.job)
+    if (typeof job.jdText !== 'string' || job.jdText.trim().length < 10
+      || option.jdHash !== createDigest(job.jdText)
+      || typeof option.optionId !== 'string' || option.optionId !== job.id) throw new V5CheckpointError()
+    return {job: job as unknown as LandingGeneratedJob, optionToken: optionToken as string, resumeToken}
+  }
+
+  async validateLandingRecommendationOption(analysis: unknown, optionToken: unknown) {
+    await this.landingRecommendationOption(record(analysis).structured_resume, optionToken)
+  }
+
   private async resume(structured: unknown, owner: string) {
     const token = record(structured)._v5_context
     const stored = checkpoint((await this.repository.load(token, owner)).payload)
@@ -220,25 +314,32 @@ export class V5SingleStepAdapter {
     return {stored, token: token as string}
   }
 
-  async match(structured: unknown, jd: string, owner: string) {
+  async match(structured: unknown, jd: string, owner: string, options: {landingRecommendationOptionToken?: string} = {}) {
     const {stored, token: resumeToken} = await this.resume(structured, owner)
+    let canonicalJobDescription = jd
+    if (options.landingRecommendationOptionToken) {
+      if (owner !== 'guest') throw new V5CheckpointError()
+      const option = await this.landingRecommendationOption(structured, options.landingRecommendationOptionToken)
+      canonicalJobDescription = option.job.jdText
+    }
     // Matching may perform bounded structured-output continuation calls when
     // the provider truncates a response. Keep the workflow budget above the
     // individual provider call budget so recoverable truncation is not turned
     // into a premature workflow timeout.
-    const budgetTimeoutMs = sessionStepTimeoutMs(stored.budget, MATCHING_REQUEST_TIMEOUT_MS)
+    const budget = stored.budget
+    const budgetTimeoutMs = sessionStepTimeoutMs(budget, MATCHING_REQUEST_TIMEOUT_MS)
     const cached = await this.stageCache.resolve<V5MatchingCheckpoint>({owner,stage:'matching',timeoutMs: budgetTimeoutMs,
-      dependency:{extraction: stored.extraction.resumeEvidenceBundle, jd: canonicalizeSourceDocument(jd,'stage-jd').canonicalDocument.sha256},
+      dependency:{extraction: stored.extraction.resumeEvidenceBundle, jd: canonicalizeSourceDocument(canonicalJobDescription,'stage-jd').canonicalDocument.sha256},
       sourceDigest: stored.sourceDigest ?? canonicalizeSourceDocument(stored.source,'stage-source').canonicalDocument.sha256,
-      compute: ({timeoutMs,signal}) => this.workflow(owner).matchResume({resumeMarkdown: stored.source,jobDescription:jd,workflowTimeoutMs:Math.min(budgetTimeoutMs,timeoutMs),signal},stored.extraction),
+      compute: ({timeoutMs,signal}) => this.workflow(owner).matchResume({resumeMarkdown: stored.source,jobDescription:canonicalJobDescription,workflowTimeoutMs:Math.min(budgetTimeoutMs,timeoutMs),signal},stored.extraction),
       validate: (value): value is V5MatchingCheckpoint => !!value && typeof value === 'object' && (value as V5MatchingCheckpoint).state === 'matched'
         && jobRequirementBundleSchema.safeParse((value as V5MatchingCheckpoint).jobRequirementBundle).success
         && resumeEvidenceBundleSchema.safeParse((value as V5MatchingCheckpoint).extraction?.resumeEvidenceBundle).success
         && (()=>{const {actionPlan,...analysis}=(value as V5MatchingCheckpoint).matchAnalysis as V5MatchingCheckpoint['matchAnalysis'] & {actionPlan?:ResumeActionPlan};return canonicalMatchAnalysisSchema.safeParse(analysis).success && (!actionPlan || !validateActionPlan(actionPlan).length)})()})
-    const result = cached.value
+    const result = {...cached.value, requirementAnalysis: resolveRequirementAnalysis(cached.value.requirementAnalysis, canonicalJobDescription)}
     // Tokens are fresh request capabilities; cached artifacts never retain an old resume token.
-    const budget = stored.budget
     const token = await this.repository.save(owner, {kind:'matching',resumeToken,checkpoint:result,
+      ...(options.landingRecommendationOptionToken ? {landingRecommendationOptionToken: options.landingRecommendationOptionToken} : {}),
       sourceDigest:stored.sourceDigest,stageFingerprint:resumeStageFingerprint('matching'),budget} satisfies MatchingCheckpoint)
     const matching = toMatchAnalysis({...result, resumeEvidenceBundle: stored.extraction.resumeEvidenceBundle})
     return {runId: result.runId, parentRunId: stored.extraction.runId, steps: result.stepStatuses ?? [],
@@ -256,16 +357,25 @@ export class V5SingleStepAdapter {
     return {row, stored}
   }
 
-  async generate(structured: unknown, matching: unknown, owner: string) {
+  async generate(structured: unknown, matching: unknown, owner: string, options: {landingRecommendationOptionToken?: string} = {}) {
     const {row, stored} = await this.matching(structured, matching, owner)
-    const reusableGenerated = stored.generationFingerprint === resumeStageFingerprint('generation') ? stored.generated : undefined
+    if ((stored.landingRecommendationOptionToken ?? undefined) !== options.landingRecommendationOptionToken) throw new V5CheckpointError()
+    if (options.landingRecommendationOptionToken) await this.landingRecommendationOption(structured, options.landingRecommendationOptionToken)
+    const reusableGenerated = stored.generationFingerprint === resumeStageFingerprint('generation')
+      && isReusableGenerationResult(stored.generated) ? stored.generated : undefined
     const cached = reusableGenerated ? {value:reusableGenerated} : await this.stageCache.resolve<V5WorkflowResult>({owner,stage:'generation',
       dependency:{source:stored.checkpoint.extraction.resumeEvidenceBundle,job:stored.checkpoint.jobRequirementBundle,analysis:stored.checkpoint.matchAnalysis,
         fit:stored.checkpoint.jobFitMap ?? null},sourceDigest:stored.sourceDigest ?? stored.checkpoint.extraction.canonicalSourceDocument.sha256,
-      compute:({timeoutMs,signal})=>this.workflow(owner).generateResume(stored.checkpoint,{workflowTimeoutMs:Math.min(sessionStepTimeoutMs(stored.budget,180000),timeoutMs),signal}),
-      validate:(value):value is V5WorkflowResult=>!!value && typeof value==='object' && !!(value as V5WorkflowResult).runId
-        && (!(value as V5WorkflowResult).completionDocument || validateCompletionDocument((value as V5WorkflowResult).completionDocument).ok)})
-    const result = cached.value
+      compute:async({timeoutMs,signal})=>{
+        const result=await this.workflow(owner).generateResume(stored.checkpoint,{
+          workflowTimeoutMs:Math.min(sessionStepTimeoutMs(stored.budget,180000),timeoutMs),signal})
+        assertGenerationDeliverable(result)
+        return result
+      },
+      validate:isReusableGenerationResult})
+    const result = {...cached.value, requirementAnalysis: resolveRequirementAnalysis(cached.value.requirementAnalysis,
+      stored.checkpoint.canonicalJobDocument.blocks.map(block => block.text).join('\n'))}
+    assertGenerationDeliverable(result)
     const response = toLegacyMvpProcessResponse(result)
     const completionContext = reusableGenerated && stored.completionContext ? stored.completionContext
       : response.step3_completion_document && response.step3_completion_document.schemaVersion !== 'resume-completion-v1'
@@ -287,9 +397,17 @@ export class V5SingleStepAdapter {
       changes_summary: response.step3_changes_summary ?? [], strategy_review: response.step3_strategy_review, improvement_score: null}}
   }
 
-  async interview(analysis: unknown, matching: unknown, optimized: string, owner: string, options: {history?: ResumeHistoryRecord} = {}) {
+  async interview(analysis: unknown, matching: unknown, optimized: string, owner: string,
+    options: {history?: ResumeHistoryRecord; landingRecommendationOptionToken?: string} = {}) {
     const durable = options.history ? savedInterviewGenerationBasis(options.history) : undefined
-    const loaded = durable ? undefined : await this.matching(record(analysis).structured_resume, matching, owner)
+    const loaded = durable && !options.landingRecommendationOptionToken
+      ? undefined
+      : await this.matching(record(analysis).structured_resume, matching, owner)
+    if ((loaded?.stored.landingRecommendationOptionToken ?? undefined) !== options.landingRecommendationOptionToken) throw new V5CheckpointError()
+    if (options.landingRecommendationOptionToken) {
+      if (!loaded || owner !== 'guest') throw new V5CheckpointError()
+      await this.landingRecommendationOption(record(analysis).structured_resume, options.landingRecommendationOptionToken)
+    }
     const generated = durable ?? loaded?.stored.generated
     if (!generated || (!options.history && deliveredResumeMarkdown(generated as V5WorkflowResult).trim() !== optimized.trim())) throw new V5CheckpointError()
     if (options.history && options.history.optimized_content.trim() !== optimized.trim()) throw new V5CheckpointError()

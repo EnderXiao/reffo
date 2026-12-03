@@ -1,8 +1,9 @@
 import {applyCompletionCommand, createPlainCompletionDocument} from '@/shared/resume-completion'
-import type {ResumeHistory} from '@/types'
+import type {ProcessResult, ResumeHistory} from '@/types'
 import type {LatestResultSession} from '@/utils/result-session'
-import {completionFixture, completionResult} from './completionFixture'
-import {historyCompletionBaseline, resolveHistorySession, sameCompletionState} from '../model/completionSession'
+import {completionFixture, completionResult, reorderJsonKeys} from './completionFixture'
+import {historyCompletionBaseline, mergeHistoryRequirementAnalysis, resolveHistorySession, resultSnapshotKey, sameCompletionState} from '../model/completionSession'
+import {requirementAnalysisFixture} from '@/utils/__tests__/fixtures/requirement-analysis'
 
 function historyFixture(): ResumeHistory {
   const result = completionResult()
@@ -19,6 +20,18 @@ function editedSession(history: ResumeHistory): LatestResultSession {
 }
 
 describe('填写会话与历史恢复', () => {
+  test('只读画像升级保留填写稿、编辑日志和保存状态，且只应用于同一历史', () => {
+    const history = historyFixture()
+    const process = history.processResult as ProcessResult
+    process.matching.requirement_analysis = {...requirementAnalysisFixture, portraitStatus: 'recovered'}
+    const session = editedSession(history)
+    const upgraded = mergeHistoryRequirementAnalysis(session, history)
+    expect(upgraded.result.matching.requirement_analysis).toEqual(process.matching.requirement_analysis)
+    expect(upgraded.result.optimized).toBe(session.result.optimized)
+    expect(resultSnapshotKey(upgraded.result)).toBe(resultSnapshotKey(session.result))
+    expect(resolveHistorySession(history, process, upgraded)).toBe('session')
+    expect(mergeHistoryRequirementAnalysis(session, {...history, id: 'other'})).toBe(session)
+  })
   test('本地编辑只恢复到自己的历史，双方变化时保留冲突', () => {
     const history = historyFixture()
     const session = editedSession(history)
@@ -42,4 +55,19 @@ describe('填写会话与历史恢复', () => {
     expect(resolveHistorySession({...history, updatedAt: '2030-01-01'}, history.processResult!, session)).toBe('session')
     expect(resolveHistorySession({...history, optimizedContent: session.result.optimized.optimized_resume, processResult: session.result}, session.result, session)).toBe('history')
   })
+})
+
+
+test('读取稿仅对象键顺序变化时，恢复为已保存并生成相同快照键', () => {
+  const history = historyFixture()
+  const session = editedSession(history)
+  const stored = reorderJsonKeys(session.result)
+  expect(JSON.stringify(stored)).not.toBe(JSON.stringify(session.result))
+  expect(sameCompletionState(stored.optimized, session.result.optimized)).toBe(true)
+  expect(resultSnapshotKey(stored)).toBe(resultSnapshotKey(session.result))
+  expect(resolveHistorySession({...history, optimizedContent: stored.optimized.optimized_resume,
+    processResult: stored}, stored, session)).toBe('history')
+  const changed = reorderJsonKeys(stored)
+  changed.optimized.completion_document!.blocks[0].segments.reverse()
+  expect(sameCompletionState(changed.optimized, stored.optimized)).toBe(false)
 })

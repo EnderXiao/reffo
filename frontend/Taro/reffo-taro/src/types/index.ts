@@ -14,6 +14,7 @@ export interface ResultSessionContext {
   resumeContent: string;
   jdContent: string;
   presetJdId?: string;
+  recommendationOptionToken?: string;
   jdParseId?: string;
   resumeParseId?: string;
 }
@@ -25,6 +26,10 @@ export interface ResultSessionProgress {
   matching: ResultStepStatus;
   optimized: ResultStepStatus;
   interview?: ResultStepStatus;
+}
+
+export interface ResumeInterviewTask {
+  status: 'pending' | 'done' | 'failed' | 'stale';
 }
 
 export interface ResumeHistory {
@@ -45,6 +50,7 @@ export interface ResumeHistory {
   processResult?: Partial<ProcessResult>; // 生成结果快照，后台任务可能只包含已完成阶段
   resultContext?: ResultSessionContext; // 生成上下文，用于结果页继续保存/编辑
   progress?: ResultSessionProgress; // 结果生成进度快照
+  interviewTask?: ResumeInterviewTask;
   cardColor?: string; // 卡片背景色
   cardPattern?: string; // 卡片图案类型
   completionCommit?: {commitId: string; expectedDocument?: {documentId: string; revision: number; resolvedDigest?: string}};
@@ -221,6 +227,7 @@ export interface MatchingResult {
   score_formula_version?: string;
   score_calibration_status?: 'pending' | 'calibrated' | 'rules_based';
   score_basis?: 'current_material_requirement_coverage';
+  score_status?: import('@/shared/job-analysis').MatchScoreStatus
   score_confidence?: 'high' | 'medium' | 'low';
   action_plan?: ResumeActionPlan;
   requirement_judgments?: RequirementJudgmentBundle;

@@ -6,7 +6,7 @@ import type {
   ResumeEvidenceBundle,
   V5MatchAnalysis,
 } from '@/v5/types'
-import { hasEditorialSourceText, hasIncompleteMetricValue, isBusinessMetadata, sourceBusinessDisplayText } from '@/v5/composition/source-display'
+import { cleanEditorialFormatting, hasEditorialSourceText, hasIncompleteMetricValue, isBusinessMetadata, sourceBusinessDisplayText, sourceUncertaintyView } from '@/v5/composition/source-display'
 import { businessSourceContinuationGroups, hasCanonicalSourceLineSeparator } from '@/v5/composition/source-continuation'
 
 export const V5_EVIDENCE_ROUTING_VERSION = 'evidence-routing-v3' as const
@@ -147,7 +147,7 @@ function sameScopeAdjacent(left: EvidenceAtom, right: EvidenceAtom) {
 }
 
 function normalizedSourceText(atom: EvidenceAtom) {
-  return sourceBusinessDisplayText(atom.verbatimText)
+  return cleanEditorialFormatting(sourceBusinessDisplayText(atom.verbatimText))
 }
 
 function predicateIsNegated(text: string, index: number) {
@@ -344,7 +344,7 @@ export function buildEvidencePlanningCatalog(bundle: ResumeEvidenceBundle): Evid
     // wording. Explicit ambiguity/conflict is not converted to certainty.
     const hasUncertainRisk = atom.riskFlags.includes('conflicting')
       || (atom.riskFlags.some(flag => QUALIFIED_RISK_FLAGS.has(flag))
-        && /(?:可能|疑似|不确定|尚不明确|无法确认|待确认|需确认)/u.test(text))
+        && /(?:可能|疑似|不确定|尚不明确|无法确认|待确认|需确认)/u.test(sourceUncertaintyView(text)))
     const business = BUSINESS_CLAIM_TYPES.has(atom.claimType)
     const annotatedAction = sourceAnchoredAction(atom, text)
     const hasBusinessAction = annotatedAction || fallbackBusinessAction(text)

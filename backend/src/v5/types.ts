@@ -367,7 +367,7 @@ export interface V5MatchAnalysis {
 export interface MatchScoreBreakdown {
   formulaVersion: 'match-score-v1' | 'match-score-v2' | 'match-score-v3'
   score: number | null
-  metadata?: {candidateScore?: number | null; calibrationStatus?: 'pending' | 'calibrated' | 'rules_based'; scoreBasis?: 'current_material_requirement_coverage'; evaluatedGroupCount?: number; unprovenGroupCount?: number; conflictingGroupCount?: number; deduplicatedRequirementCount?: number}
+  metadata?: {status?: import('@/shared/job-analysis').MatchScoreStatus; candidateScore?: number | null; calibrationStatus?: 'pending' | 'calibrated' | 'rules_based'; scoreBasis?: 'current_material_requirement_coverage'; evaluatedGroupCount?: number; unprovenGroupCount?: number; conflictingGroupCount?: number; deduplicatedRequirementCount?: number}
   label: 'based_on_current_material'
   confidence: 'high' | 'medium' | 'low'
   components: Array<{
@@ -488,6 +488,11 @@ export interface GeneratedResumeArtifact {
   }
 }
 
+export type WritingIssueOrigin =
+  | {kind: 'model'; entryId: string; slotId: string; paragraphIndices: number[]}
+  | {kind: 'fixed'; slotId: string}
+  | {kind: 'ambiguous' | 'document'}
+
 export interface ValidationIssue {
   issueId: string
   severity: 'error' | 'warning' | 'info'
@@ -496,6 +501,8 @@ export interface ValidationIssue {
   detailId?: string
   paragraphIndex?: number
   segmentIndex?: number
+  writingOrigin?: WritingIssueOrigin
+  writingValidationStage?: 'entry' | 'compiler' | 'final_validation'
   outputPath: string | null
   claimId: string | null
   evidenceIds: string[]
@@ -738,8 +745,7 @@ export interface WorkflowDecisionDiagnostics {
   version: 'workflow-decisions-v1'
   stageResolutions: Array<{component: string; origin: 'primary' | 'repair' | 'deterministic_primary' | 'deterministic_fallback'; repairCount: number; triggerIssueCodes: string[]}>
   sourceSelection: import('@/v5/planning/writing-focus').ScopeSelectionDecision[]
-  entryCorrections: Array<{attempt: number; entryId: string | null; issueCodes: string[]; disposition: 'repair' | 'local_recovery' | 'blocked';
-    issueSubcodes?: string[]; paragraphIndices?: number[]; candidateDigest?: string; outcome?: 'applied' | 'unchanged' | 'validated' | 'blocked'}>
+  entryCorrections: import('@/v5/writing/recovery-diagnostics').EntryCorrectionDecision[]
   recoveredEntryIds: string[]
   fullRewriteApplied: boolean
 }

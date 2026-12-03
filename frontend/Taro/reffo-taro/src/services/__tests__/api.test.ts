@@ -64,6 +64,13 @@ describe('ApiClient', () => {
   });
 
   describe('认证 token 管理', () => {
+    test('预览请求关闭重试时，传输超时只发送一次 POST', async () => {
+      mockRequest.mockRejectedValueOnce({errMsg: 'request:fail timeout'});
+      await expect(apiClient.post('/mvp/landing/recommendations', {}, {timeout: 32000, retry: false})).rejects.toThrow();
+      expect(mockRequest).toHaveBeenCalledTimes(1);
+      expect(mockRequest.mock.calls[0][0]).toMatchObject({timeout: 32000});
+    });
+
     test('应该能设置认证 token', () => {
       const token = 'test-token-123';
       apiClient.setAuthToken(token);

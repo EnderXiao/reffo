@@ -1,6 +1,7 @@
 import type {OptimizedResume, ResumeHistory, SourceResumeSummary} from '@/types'
 import {replayCompletionOperation, validateCompletionDocument, type CompletionOperation} from '@/shared/resume-completion'
 import {resumeTextFingerprint} from '@/shared/resume-strategy'
+import {stableJsonStringify} from '@/shared/json-value'
 import {resumeHistoryApi} from '@/services/resumeHistory'
 import {sourceResumeApi} from '@/services/sourceResume'
 import {feedback} from './feedback'
@@ -51,34 +52,34 @@ export async function savePendingLandingHistory(history: ResumeHistory) {
 
 function sameDraft(left: ResumeHistory, right: ResumeHistory) {
   return left.optimizedContent === right.optimizedContent
-    && JSON.stringify(left.processResult?.optimized.completion_document ?? null)
-      === JSON.stringify(right.processResult?.optimized.completion_document ?? null)
+    && stableJsonStringify(left.processResult?.optimized?.completion_document ?? null)
+      === stableJsonStringify(right.processResult?.optimized?.completion_document ?? null)
 }
 
 function documentId(history: ResumeHistory) {
-  return history.processResult?.optimized.completion_document?.documentId
+  return history.processResult?.optimized?.completion_document?.documentId
 }
 
 function sameBaseSnapshot(history: ResumeHistory, baseline: LatestResultSession['baseHistorySnapshot']) {
   return baseline?.optimizedContent === history.optimizedContent
-    && JSON.stringify(baseline.completionDocument ?? null) === JSON.stringify(history.processResult?.optimized.completion_document ?? null)
+    && stableJsonStringify(baseline.completionDocument ?? null) === stableJsonStringify(history.processResult?.optimized?.completion_document ?? null)
 }
 
 function hasCommonJournalPrefix(base: ResumeHistory, next: ResumeHistory) {
   const prior = base.processResult?.optimized.completion_edit
   const journal = next.processResult?.optimized.completion_edit
   return Boolean(prior && journal && prior.documentId === journal.documentId && prior.baseRevision === journal.baseRevision
-    && JSON.stringify(prior.operations) === JSON.stringify(journal.operations.slice(0, prior.operations.length)))
+    && stableJsonStringify(prior.operations) === stableJsonStringify(journal.operations.slice(0, prior.operations.length)))
 }
 
 function isGeneratedBase(history: ResumeHistory) {
-  const document = history.processResult?.optimized.completion_document
+  const document = history.processResult?.optimized?.completion_document
   return Boolean(document && document.schemaVersion !== 'resume-completion-v1' && document.revision === 0)
 }
 
 function continuation(base: ResumeHistory, next: ResumeHistory): OptimizedResume | undefined {
-  const original = base.processResult?.optimized.completion_document
-  const target = next.processResult?.optimized.completion_document
+  const original = base.processResult?.optimized?.completion_document
+  const target = next.processResult?.optimized?.completion_document
   const optimized = next.processResult?.optimized
   const journal = optimized?.completion_edit
   if (!original || !target || !optimized || !journal || original.schemaVersion === 'resume-completion-v1'
@@ -95,7 +96,7 @@ function continuation(base: ResumeHistory, next: ResumeHistory): OptimizedResume
     if (!result.ok) return undefined
     replayed = result.document
   }
-  if (JSON.stringify(replayed) !== JSON.stringify(target)) return undefined
+  if (stableJsonStringify(replayed) !== stableJsonStringify(target)) return undefined
   return {...optimized, completion_edit: {documentId: original.documentId, baseRevision: original.revision, operations}}
 }
 

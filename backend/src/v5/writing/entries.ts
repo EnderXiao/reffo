@@ -1,8 +1,8 @@
 import { z } from 'zod'
-import {buildDetailSeeds, inspectDetailLedger, stableDetailIds, type DetailSeed} from './detail-ledger'
+import {buildDetailSeeds, inspectDetailLedger, relocateMisplacedGap, stableDetailIds, type DetailSeed} from './detail-ledger'
 import type {ActionReceipt, OptimizationAction} from '@/shared/resume-actions'
 import type { CompositionBlueprintSlot, CompositionSectionKey } from '@/v5/composition/contract'
-import type { EvidenceAtom, GenerationPolicy, ResumeEvidenceBundle, V5ResumePlan, ValidationIssue } from '@/v5/types'
+import type { EvidenceAtom, GenerationPolicy, ResumeEvidenceBundle, V5ResumePlan, ValidationIssue, WritingIssueOrigin } from '@/v5/types'
 import type { WritingPlan } from '@/v5/writing/plan'
 import { writingPayload } from '@/v5/writing/plan'
 import {
@@ -16,7 +16,8 @@ import {
   type WritingFact,
 } from '@/v5/writing/facts'
 import { compileWritingArtifact, SupportedWritingError } from '@/v5/writing/compiler'
-import { hasIncompleteMetricValue } from '@/v5/composition/source-display'
+import {locateWritingIssue} from './issue-origin'
+import { cleanEditorialFormatting, hasIncompleteMetricValue, inspectEditorialText } from '@/v5/composition/source-display'
 import { hasCanonicalSourceLineSeparator } from '@/v5/composition/source-continuation'
 import { targetingEvidenceScores } from '@/v5/targeting/fit'
 import { EntrySetValidationError, inspectEntrySet } from './entry-set'
@@ -93,6 +94,22 @@ export const writtenEntryV5Schema = writtenEntryV4Schema.extend({
 export const entryWritingV5OutputSchema = z.object({contractVersion: z.literal('entry-writing-v5'), entries: z.array(writtenEntryV5Schema).max(100)}).strict()
 export const writtenEntryV6Schema = writtenEntryV5Schema.extend({paragraphs: z.array(z.object({unitId: z.string().min(1), role: paragraphRoleSchema, segments: z.array(entrySegmentV6Schema).min(1)}).strict()).min(1).max(12)})
 export const entryWritingV6OutputSchema = z.object({contractVersion: z.literal(ENTRY_WRITING_POLICY), entries: z.array(writtenEntryV6Schema).max(100)}).strict()
+const actionReceiptTransportSchema = writtenEntryV6Schema.shape.actionReceipts.element.omit({explanation: true})
+const entryWritingRequestSchema = z.object({payload: z.object({
+  entries: z.array(z.object({entryId: z.string(), coverageRequired: z.boolean().optional()})).min(1).max(100),
+})})
+
+function auxiliaryEntryCoverage(): z.infer<typeof writtenEntryV6Schema.shape.coverage> {
+  return (['responsibility', 'project', 'problem', 'solution', 'result'] as const).map(element => ({
+    element, status: 'not_applicable', evidenceIds: [], resultKind: 'not_applicable',
+    answer: '本条为技能、教育或其他辅助信息，不适用项目经历五要素；正文仍须逐项通过来源校验。',
+  }))
+}
+
+export function auxiliaryEntryIdsFromEnvelope(envelope: unknown) {
+  const request = entryWritingRequestSchema.safeParse(envelope)
+  return new Set(request.success ? request.data.payload.entries.filter(entry => entry.coverageRequired === false).map(entry => entry.entryId) : [])
+}
 const compatibleEntryOutputSchema = z.object({
   contractVersion: z.enum(['entry-writing-v1', 'entry-writing-v2', 'entry-writing-v3', 'entry-writing-v4', 'entry-writing-v5', ENTRY_WRITING_POLICY]), entries: z.array(writtenEntrySchema).max(100),
 }).strict()
@@ -107,9 +124,26 @@ export function materializeWrittenEntry(entry: z.infer<typeof writtenEntryV2Sche
     return {...paragraph, segments, text: projectFactSegments(segments), evidenceIds: segmentEvidenceIds(segments)}
   })}
 }
-// This parser is for compilation/replay only. Structured-stage acceptance uses
-// entryWritingV4OutputSchema so a new provider cannot return legacy free text.
-export const entryWritingOutputSchema = z.union([entryWritingV6OutputSchema, entryWritingV5OutputSchema, entryWritingV4OutputSchema, entryWritingV3OutputSchema, entryWritingV2OutputSchema, compatibleEntryOutputSchema])
+function omitLegacyGapCandidates(value: unknown, path: string[]): unknown {
+  if (Array.isArray(value)) return value.map(item => omitLegacyGapCandidates(item, path))
+  if (typeof value !== 'object' || value === null) return value
+  const record = value as Record<string, unknown>
+  const [field, ...remaining] = path
+  if (field) return Object.hasOwn(record, field) ? {...record, [field]: omitLegacyGapCandidates(record[field], remaining)} : value
+  if (record.kind === 'dependent_claim') return omitLegacyGapCandidates(record, ['parts'])
+  if ((record.kind === 'optional_gap_clause' || record.kind === 'required_detail_gap') && Object.hasOwn(record, 'candidates')) {
+    const gap = {...record}
+    delete gap.candidates
+    return gap
+  }
+  return value
+}
+
+// Compilation can replay earlier writer outputs. The provider schema accepts only current fields.
+export const entryWritingOutputSchema = z.preprocess(
+  value => omitLegacyGapCandidates(value, ['entries', 'paragraphs', 'segments']),
+  z.union([entryWritingV6OutputSchema, entryWritingV5OutputSchema, entryWritingV4OutputSchema, entryWritingV3OutputSchema, entryWritingV2OutputSchema, compatibleEntryOutputSchema]),
+)
   .transform(output => ({...output, entries: output.entries.map(entry =>
     'text' in entry.paragraphs[0] ? writtenEntrySchema.parse(entry) : materializeWrittenEntry(entry as z.infer<typeof writtenEntryV2Schema>))}))
 export type WrittenEntry = z.infer<typeof writtenEntrySchema>
@@ -143,40 +177,65 @@ export function normalizeWrittenEntry(value: unknown): unknown {
   return entry
 }
 
-export function normalizeEntryWritingOutput(value: unknown) {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return { value, removedNotes: 0, rejectedReceiptCount: 0 }
+export function normalizeEntryWritingOutput(value: unknown, auxiliaryEntryIds?: ReadonlySet<string>) {
+  const noChanges = {value, removedNotes: 0, rejectedReceiptCount: 0, materializedReceiptCount: 0, materializedCoverageCount: 0}
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return noChanges
   const record = value as Record<string, unknown>
-  if (!['entry-writing-v1', 'entry-writing-v2', 'entry-writing-v3', 'entry-writing-v4', 'entry-writing-v5', ENTRY_WRITING_POLICY].includes(String(record.contractVersion)) || !Array.isArray(record.entries)) return { value, removedNotes: 0, rejectedReceiptCount: 0 }
+  if (!['entry-writing-v1', 'entry-writing-v2', 'entry-writing-v3', 'entry-writing-v4', 'entry-writing-v5', ENTRY_WRITING_POLICY].includes(String(record.contractVersion)) || !Array.isArray(record.entries)) return noChanges
   let removedNotes = 0
   let rejectedReceiptCount = 0
+  let materializedReceiptCount = 0
+  let materializedCoverageCount = 0
   const receiptSchema = writtenEntrySchema.shape.actionReceipts.unwrap().element
   const entries = record.entries.map(entry => {
     const normalized = normalizeWrittenEntry(entry)
     if (normalized !== entry) removedNotes += 1
     if (typeof normalized === 'object' && normalized !== null && !Array.isArray(normalized)) {
-      const written = normalized as Record<string, unknown>
+      let written = normalized as Record<string, unknown>
+      if (record.contractVersion === ENTRY_WRITING_POLICY && typeof written.entryId === 'string'
+        && auxiliaryEntryIds?.has(written.entryId) && !writtenEntryV6Schema.shape.coverage.safeParse(written.coverage).success) {
+        written = {...written, coverage: auxiliaryEntryCoverage()}
+        materializedCoverageCount += 1
+      }
       if (Array.isArray(written.actionReceipts)) {
         // Receipts are untrusted adoption metadata. Quarantine the whole bad
         // receipt; stripping unknown fields would falsely endorse its claim.
-        const receipts = written.actionReceipts.filter(receipt => receiptSchema.safeParse(receipt).success)
+        const before = materializedReceiptCount
+        const receipts = written.actionReceipts.flatMap(receipt => {
+          if (receiptSchema.safeParse(receipt).success) return [receipt]
+          if (record.contractVersion !== ENTRY_WRITING_POLICY) return []
+          const compact = actionReceiptTransportSchema.safeParse(receipt)
+          if (!compact.success) return []
+          materializedReceiptCount += 1
+          // Final adoption explanation is computed separately from verified document anchors.
+          return [{...compact.data, explanation: '行动引用已记录，采用情况以最终正文核对为准。'}]
+        })
         const rejected = written.actionReceipts.length - receipts.length
         rejectedReceiptCount += rejected
-        if (rejected) return {...written, actionReceipts: receipts}
+        if (rejected || materializedReceiptCount !== before) return {...written, actionReceipts: receipts}
       }
+      return written
     }
     return normalized
   })
-  return { value: removedNotes || rejectedReceiptCount ? { ...record, entries } : value, removedNotes, rejectedReceiptCount }
+  return { value: removedNotes || rejectedReceiptCount || materializedReceiptCount || materializedCoverageCount
+    ? { ...record, entries } : value, removedNotes, rejectedReceiptCount, materializedReceiptCount, materializedCoverageCount }
 }
 
 /** 约束本次请求的 ID 和数量；重复、缺失仍由最终集合校验明确诊断。 */
 export function entryWritingTransportSchema(envelope: unknown) {
-  const {payload} = z.object({payload: z.object({entries: z.array(z.object({entryId: z.string()})).min(1).max(100)})}).parse(envelope)
+  const {payload} = entryWritingRequestSchema.parse(envelope)
   const ids = payload.entries.map(entry => entry.entryId)
   const diagnostics = inspectEntrySet(ids, ids)
   if (!diagnostics.passed) throw new EntrySetValidationError(diagnostics, 'ENTRY_PLAN_INVALID')
   return entryWritingV6OutputSchema.extend({
-    entries: z.array(writtenEntryV6Schema.extend({entryId: z.enum(ids as [string, ...string[]])})).length(ids.length),
+    entries: z.array(writtenEntryV6Schema.extend({
+      entryId: z.enum(ids as [string, ...string[]]),
+      actionReceipts: z.array(actionReceiptTransportSchema),
+      ...(payload.entries.some(entry => entry.coverageRequired === false) ? {
+        coverage: writtenEntryV6Schema.shape.coverage.nullable(),
+      } : {}),
+    })).length(ids.length),
   })
 }
 
@@ -545,6 +604,7 @@ export function entryWritingPayload(plan: EntryWritingPlan) {
     // Body first, abstraction last; presentation order remains server-owned.
     entries: [...plan.entries].sort((a, b) => Number(['summary', 'skills'].includes(a.section)) - Number(['summary', 'skills'].includes(b.section)) || a.order - b.order)
       .map(entry => ({ entryId: entry.entryId, section: entry.section,
+        coverageRequired: entry.slot.kind === 'business_bullet',
         paragraphLimit: entryParagraphLimit(entry.slot.kind === 'business_bullet',
           plan.renderingPlan.scopePlans.find(scope => scope.scopeId === entry.scopeId)?.treatment === 'compress'),
         purpose: SECTION_WRITING_ROLES[entry.section] ?? '准确呈现与岗位相关的源材料。',
@@ -598,10 +658,7 @@ export function compileEntryWriting(input: {
   for (const entry of entries.filter(entry => entry.slot.kind !== 'business_bullet')) {
     const written = byId.get(entry.entryId)
     if (!written?.coverage) continue
-    written.coverage = ['responsibility', 'project', 'problem', 'solution', 'result'].map(element => ({
-      element: element as NonNullable<WrittenEntry['coverage']>[number]['element'], status: 'not_applicable' as const,
-      evidenceIds: [], answer: '本条为技能、教育或其他辅助信息，不适用项目经历五要素；正文仍须逐项通过来源校验。', resultKind: 'not_applicable' as const,
-    }))
+    written.coverage = auxiliaryEntryCoverage()
   }
   const fail = (code: string) => { throw new SupportedWritingError([writingIssue(code, 'entries', [], '经历结构与服务端计划不一致。')]) }
   const diagnostics = inspectEntrySet(entries.map(entry => entry.entryId), output.entries.map(entry => entry.entryId))
@@ -611,22 +668,45 @@ export function compileEntryWriting(input: {
   const receiptWarnings: ValidationIssue[] = []
   for (const entry of entries) {
     const written = byId.get(entry.entryId)!
-    const issues = inspectEntrySkeleton({coverage: written.coverage, paragraphs: written.paragraphs,
+    const skeleton = {coverage: written.coverage, paragraphs: written.paragraphs,
       gapDecisions: written.gapDecisions, requireGapDecisions: output.contractVersion === 'entry-writing-v3',
       requireInformationRouting: output.contractVersion === ENTRY_WRITING_POLICY,
       requireDetails: ['entry-writing-v4', 'entry-writing-v5', ENTRY_WRITING_POLICY].includes(output.contractVersion), detailAssessments: written.detailAssessments,
       uncertaintyResolutions: written.uncertaintyResolutions, sourceUncertainties: entry.sourceUncertainties,
       gapContextFacts: entry.gapContextFacts, gapContextComplete: entry.gapContextComplete, targetTaskIds: entry.taskIds,
       facts: entry.facts, identityEvidenceIds: entry.projectIdentity?.evidenceIds, hasProjectIdentity: ['project', 'research'].includes(entry.section) && Boolean(entry.projectIdentity?.text),
-      atoms: input.resume.evidenceAtoms, scopeId: entry.scopeId, business: entry.slot.kind === 'business_bullet', outputPath: entry.slot.outputPath, entryId: entry.entryId})
+      atoms: input.resume.evidenceAtoms, scopeId: entry.scopeId, business: entry.slot.kind === 'business_bullet', outputPath: entry.slot.outputPath, entryId: entry.entryId}
+    let issues = inspectEntrySkeleton(skeleton)
+    if (issues.length === 1 && issues[0].subcode === 'ANCHOR_NOT_RENDERED_IN_PARAGRAPH') {
+      const relocated = relocateMisplacedGap(entry, written, issues[0])
+      if (relocated !== written && !inspectEntrySkeleton({...skeleton, paragraphs: relocated.paragraphs}).length) {
+        written.paragraphs = relocated.paragraphs
+        issues = []
+      }
+    }
+    const allowedEvidence = new Set(entry.facts.map(fact => fact.evidenceId))
+    for (const [paragraphIndex, paragraph] of written.paragraphs.entries()) {
+      const references = paragraph.segments
+        ? paragraph.segments.flatMap((segment, segmentIndex) => segment.kind === 'fact' ? [{evidenceIds: segment.evidenceIds, segmentIndex}] : [])
+        : [{evidenceIds: paragraph.evidenceIds, segmentIndex: undefined}]
+      for (const {evidenceIds, segmentIndex} of references) {
+        if (evidenceIds.every(id => allowedEvidence.has(id))
+          && (paragraph.segments || new Set(evidenceIds).size === evidenceIds.length)) continue
+        issues.push({...writingIssue(`WRITER_EVIDENCE_INVALID:${paragraphIndex}:${segmentIndex ?? 'paragraph'}`,
+          entry.slot.outputPath, evidenceIds, '本句引用了正文准入范围外的材料或重复引用；请按允许的来源事实修正本句。'),
+          code: 'WRITER_EVIDENCE_INVALID', paragraphIndex, ...(segmentIndex === undefined ? {} : {segmentIndex})})
+      }
+    }
     if (output.contractVersion === ENTRY_WRITING_POLICY) {
-      for (const paragraph of written.paragraphs.filter(paragraph => paragraph.evidenceIds.some(id => entry.informationRouting?.some(assertion => assertion.evidenceId === id)))) {
+      for (const [paragraphIndex, paragraph] of written.paragraphs.entries()) {
+        if (!paragraph.evidenceIds.some(id => entry.informationRouting?.some(assertion => assertion.evidenceId === id))) continue
         const routedAtoms = paragraph.evidenceIds.flatMap(evidenceId => {
           const fact = entry.facts.find(fact => fact.evidenceId === evidenceId)
           const atom = input.resume.evidenceAtoms.find(atom => atom.evidenceId === evidenceId)
           return atom && fact ? [{...atom, verbatimText: fact.text}] : []
         })
-        issues.push(...inspectSupportedWriting(paragraph.text, routedAtoms, entry.slot.outputPath, true))
+        issues.push(...inspectSupportedWriting(paragraph.text, routedAtoms, entry.slot.outputPath, true)
+          .map(issue => ({...issue, paragraphIndex})))
       }
       issues.push(...inspectDetailLedger({entry, written}))
       written.actionReceipts = (written.actionReceipts ?? []).filter(receipt => {
@@ -644,7 +724,9 @@ export function compileEntryWriting(input: {
         return false
       })
     }
-    skeletonIssues.push(...issues)
+    skeletonIssues.push(...issues.map(issue => ({...issue, writingValidationStage: 'entry' as const, writingOrigin: {kind: 'model' as const,
+      entryId: entry.entryId, slotId: entry.slot.slotId,
+      paragraphIndices: issue.paragraphIndex === undefined ? [] : [issue.paragraphIndex]}})))
   }
   // The schema and entry set are trusted at this point. Collect independent
   // paragraph/skill failures together before invoking the fact compiler, so an
@@ -661,6 +743,28 @@ export function compileEntryWriting(input: {
   writingPlan.editorial = undefined
   const blocks: Array<{ slotId: string; evidenceIds: string[]; text: string }> = []
   const sourceParagraphIndicesByPath = new Map<string, readonly number[]>()
+  const writingOrigins = new Map<string, WritingIssueOrigin>()
+  const evidenceTexts = new Map(input.resume.evidenceAtoms.map(atom => [atom.evidenceId, atom.verbatimText]))
+  const locateIssues = (issues: ValidationIssue[], stage: NonNullable<ValidationIssue['writingValidationStage']>) =>
+    issues.map(issue => locateWritingIssue(issue, stage, writingOrigins, byId, evidenceTexts))
+  const registerOrigin = (key: string, origin: WritingIssueOrigin) => {
+    const previous = writingOrigins.get(key)
+    // Only explicit, unique renderer ownership may target a correction.
+    writingOrigins.set(key, previous && previous !== origin ? {kind: 'ambiguous'} : origin)
+  }
+  const fixedEditorialRecoveries: Array<{ruleIds: string[]}> = []
+  for (const slot of fixedSlots) {
+    const origin = {kind: 'fixed' as const, slotId: slot.slotId}
+    registerOrigin(slot.slotId, origin)
+    registerOrigin(slot.outputPath, origin)
+  }
+  for (const block of writingPlan.fixedBlocks ?? []) {
+    const cleaned = cleanEditorialFormatting(block.text)
+    if (!cleaned || cleaned === block.text) continue
+    const ruleIds = [...new Set(inspectEditorialText(block.text).map(match => match.ruleId))]
+    block.text = cleaned
+    fixedEditorialRecoveries.push({ruleIds})
+  }
   const entryParagraphReferences: EntryParagraphReference[] = []
   const finalParagraphs = new Map<string, WrittenEntry['paragraphs'][number] & {sourceParagraphIndices: number[]}>()
   const entryIdsByPath = new Map<string, string>()
@@ -717,6 +821,7 @@ export function compileEntryWriting(input: {
     .flatMap(block => (block.text.match(/[^；;。]+[；;。]?/gu) ?? []).map(clause => clause.replace(/[；;。]\s*$/u, '').trim())))
   for (const entry of entries) {
     const written = byId.get(entry.entryId)!
+    registerOrigin(entry.entryId, {kind: 'model', entryId: entry.entryId, slotId: entry.slot.slotId, paragraphIndices: []})
     // Ancillary layout is server-owned. Preserve every sentence and reference
     // when a model splits a single summary/skill/education slot into paragraphs.
     let paragraphs = entry.slot.kind !== 'business_bullet' && written.paragraphs.length > 1
@@ -794,6 +899,9 @@ export function compileEntryWriting(input: {
     for (const [index, paragraph] of paragraphs.entries()) {
       const slotId = `${entry.entryId}:p${index}`
       const path = entry.slot.kind === 'business_bullet' ? `${entry.section}.${entry.scopeId}.bullets[${index}]` : entry.slot.outputPath
+      const origin = {kind: 'model' as const, entryId: entry.entryId, slotId, paragraphIndices: paragraph.sourceParagraphIndices}
+      registerOrigin(path, origin)
+      registerOrigin(slotId, origin)
       sourceParagraphIndicesByPath.set(path, paragraph.sourceParagraphIndices)
       sourceParagraphIndicesByPath.set(slotId, paragraph.sourceParagraphIndices)
       writingPlan.blueprint.slots.push({ ...entry.slot, slotId, outputPath: path, order: order++, allowedEvidenceIds: allowed })
@@ -837,12 +945,12 @@ export function compileEntryWriting(input: {
     })
     // Whole-entry layout repair must not inherit a single rendered paragraph's
     // source indices or lock every unchanged index in the correction protocol.
-    if (layoutIssues.length) throw new SupportedWritingError([...entryIssues, ...layoutIssues], sourceParagraphIndicesByPath)
+    if (layoutIssues.length) throw new SupportedWritingError(locateIssues([...entryIssues, ...layoutIssues], 'entry'), sourceParagraphIndicesByPath)
   }
   // A dependent-only paragraph has no admitted fact projection yet. Keep its
   // precise skeleton failure instead of adding a broad composition-schema error.
   if (entryIssues.length && blocks.some(block => !block.text.trim() || !block.evidenceIds.length)) {
-    throw new SupportedWritingError(entryIssues, sourceParagraphIndicesByPath)
+    throw new SupportedWritingError(locateIssues(entryIssues, 'entry'), sourceParagraphIndicesByPath)
   }
   const compileBlocks = (compositionBlocks: typeof blocks) => {
     try {
@@ -852,11 +960,16 @@ export function compileEntryWriting(input: {
         resume: input.resume,
         plan,
         policy: input.policy,
+        writingOrigins,
       })
     } catch (error) {
       if (!(error instanceof SupportedWritingError)) throw error
       // 渲染段落可由多段草稿合并；纠正始终定位 rejectedEntries 中的原始段落。
-      throw new SupportedWritingError([...entryIssues, ...error.issues], sourceParagraphIndicesByPath)
+      const preciseIssues = locateIssues(entryIssues, 'entry')
+      const compilerIssues = locateIssues(error.issues, 'compiler').filter(issue => issue.code !== 'WRITER_EVIDENCE_INVALID'
+        || !preciseIssues.some(precise => precise.code === issue.code && precise.writingOrigin?.kind === 'model'
+          && issue.writingOrigin?.kind === 'model' && precise.writingOrigin.entryId === issue.writingOrigin.entryId))
+      throw new SupportedWritingError([...preciseIssues, ...compilerIssues], sourceParagraphIndicesByPath)
     }
   }
   let result
@@ -894,7 +1007,7 @@ export function compileEntryWriting(input: {
     if (!collaboratorNormalizations.length) throw error
     result = compileBlocks(normalizedBlocks)
   }
-  if (entryIssues.length) throw new SupportedWritingError(entryIssues, sourceParagraphIndicesByPath)
+  if (entryIssues.length) throw new SupportedWritingError(locateIssues(entryIssues, 'entry'), sourceParagraphIndicesByPath)
   const entryParagraphPaths = new Set(writingPlan.blueprint.slots.filter(s => s.kind === 'business_bullet').map(s => s.outputPath))
   // Normative rewrites above change fact segments first. Check optional clause
   // boundaries again before building either public text or its preview.
@@ -922,7 +1035,7 @@ export function compileEntryWriting(input: {
         ? paragraph.sourceParagraphIndices[0] : undefined}
     }))
   }
-  if (normalizedSkeletonIssues.length) throw new SupportedWritingError(normalizedSkeletonIssues, sourceParagraphIndicesByPath)
+  if (normalizedSkeletonIssues.length) throw new SupportedWritingError(locateIssues(normalizedSkeletonIssues, 'entry'), sourceParagraphIndicesByPath)
   const enabledGaps = new Map<string, Set<number>>()
   const priority = {core: 0, supporting: 1, optional: 2, unclear: 3}
   const candidates = [...finalParagraphs].flatMap(([path, paragraph]) => (paragraph.segments ?? []).flatMap((segment, index): GapSelectionCandidate[] => {
@@ -970,7 +1083,13 @@ export function compileEntryWriting(input: {
     deliveryParagraphs.set(entryId, [...(deliveryParagraphs.get(entryId) ?? []), text])
     if (completionDocument.blocks[index].segments.some(segment => segment.kind !== 'text')) gapOutputPaths.add(block.outputPath)
   }
+  for (const claim of result.artifact.claims) {
+    const origin = writingOrigins.get(claim.outputPath)
+    if (origin) registerOrigin(claim.claimId, origin)
+  }
   return {
+    writingOrigins, sourceParagraphIndicesByPath, fixedEditorialRecoveries,
+    locateFinalWritingIssues: (issues: ValidationIssue[]) => locateIssues(issues, 'final_validation'),
     ...result, deliveryMarkdown, completionDocument, preparationTopics: routeSourceInformation({atoms: input.resume.evidenceAtoms, actions: entries.flatMap(entry => entry.editorialActions ?? [])}).preparationTopics,
     actionReceipts: entries.flatMap(entry => {
       const unitAliases = new Map<string, string>([...finalParagraphs].filter(([path]) => entryIdsByPath.get(path) === entry.entryId)

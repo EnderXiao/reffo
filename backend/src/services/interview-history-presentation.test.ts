@@ -32,6 +32,26 @@ test('history read preserves same-source questions, explicit job links and stabl
   expect(interviewOf(publicResumeHistory(history)).presentation).toEqual(interview.presentation)
 })
 
+test('history read hides interviewer questions in the candidate follow-up list', () => {
+  const {history} = fixture()
+  const interview = history.process_result.interview
+  const interviewerQuestions = [
+    '在道路危险源定位项目中，你当时如何决定哪些变量固定、哪些允许变化？',
+    '你有论文发表记录。请说明你在这些工作中的具体贡献与作者位次？',
+  ]
+  const candidateQuestion = '贵团队评估视觉生成方案能否上线时，通常如何权衡生成效果和推理延迟？'
+  interview.follow_up_questions = [interviewerQuestions[0]!, candidateQuestion, interviewerQuestions[1]!]
+  const before = structuredClone(history)
+  const projected = interviewOf(publicResumeHistory(history))
+  expect(projected.follow_up_questions).toEqual([candidateQuestion])
+  expect(projected.questions).toEqual(interview.questions)
+  expect(history).toEqual(before)
+
+  interview.follow_up_questions = interviewerQuestions
+  expect(interviewOf(publicResumeHistory(history)).follow_up_questions).toEqual([])
+  expect(interview.follow_up_questions).toEqual(interviewerQuestions)
+})
+
 test('legacy derived job and action IDs never become explicit links during a read', () => {
   const {history} = fixture()
   delete history.process_result.interview.presentation

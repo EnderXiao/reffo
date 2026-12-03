@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useState} from 'react'
+import {useEffect, useMemo, useRef, useState} from 'react'
 import {Text, View} from '@tarojs/components'
 import type {ReactNode} from 'react'
 import HomeScoreCard from '@/components/business/HomeCardDeck/HomeScoreCard.h5'
@@ -42,6 +42,8 @@ export default function GenerationStageH5({
 }: GenerationStageH5Props) {
   const {tier: visualTier} = useVisualTier({benchmark: false})
   const [presentationPhase, setPresentationPhase] = useState<GenerationPresentationPhase>('analyzing')
+  const onPresentationCompleteRef = useRef(onPresentationComplete)
+  onPresentationCompleteRef.current = onPresentationComplete
   const titleReelItems = useMemo(() => {
     const items = [
       state.resumeTitle.trim() || '源简历',
@@ -85,13 +87,14 @@ export default function GenerationStageH5({
     const timers = GENERATION_PRESENTATION_PHASES.slice(1).map((phase, index) => (
       setTimeout(() => setPresentationPhase(phase), GENERATION_PRESENTATION_STEP_DURATION_MS * (index + 1))
     ))
-    const completionTimer = setTimeout(() => onPresentationComplete?.(), GENERATION_PRESENTATION_STEP_DURATION_MS * GENERATION_PRESENTATION_PHASES.length)
+    const completionTimer = setTimeout(() => onPresentationCompleteRef.current?.(),
+      GENERATION_PRESENTATION_STEP_DURATION_MS * GENERATION_PRESENTATION_PHASES.length)
 
     return () => {
       timers.forEach(timer => clearTimeout(timer))
       clearTimeout(completionTimer)
     }
-  }, [onPresentationComplete])
+  }, [])
 
   return (
     <View className='reffo-create-generation' data-testid='create-analysis-stage' aria-busy='true' aria-live='polite'>
@@ -138,7 +141,8 @@ export default function GenerationStageH5({
                   data-testid={`generation-presentation-${phase}`}
                   data-status={presentationPhase === phase ? 'active' : index < GENERATION_PRESENTATION_PHASES.indexOf(presentationPhase) ? 'done' : 'pending'}
                 >
-                  <View className='reffo-create-generation__step-dot' /><Text>{['分析源简历', '分析目标岗位', '匹配人岗差异'][index]}</Text>
+                  <View className='reffo-create-generation__step-dot' aria-hidden='true' />
+                  <Text>{['分析源简历', '分析目标岗位', '匹配人岗差异'][index]}</Text>
                 </View>
               ))}
             </View>

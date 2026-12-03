@@ -42,7 +42,7 @@ export function deriveRequirementSemantics(document: CanonicalSourceDocument,
   requirement: JobExtractionCandidate['requirementCandidates'][number]): RequirementSemantics {
   const quote = requirement.verbatimText
   const context = headingContext(document, requirement.sourceBlockId)
-  const preferred = /优先|加分|最好|preferred|nice.to.have/iu.test(quote + context)
+  const preferred = /优先|加分|最好|最佳|更佳|为佳|preferred|nice.to.have|ideally|a plus/iu.test(quote + context)
   const qualification = ['education', 'experience', 'certification', 'language', 'location', 'schedule'].includes(requirement.category)
   const explicitRequired = /必须|要求|需要|需具备|需具有|至少|不少于|不得|required|must|mandatory|minimum/iu.test(quote)
     || qualification && /(?:学历|学位|年)(?:及)?以上/u.test(quote)
@@ -51,8 +51,8 @@ export function deriveRequirementSemantics(document: CanonicalSourceDocument,
     : qualification && /任职要求|岗位要求|任职资格/u.test(context) ? 'required'
       : requirement.category === 'responsibility' || /岗位职责|工作职责/u.test(context) ? 'expected'
         : requirement.importance === 'must_have' ? 'unclear' : 'expected'
-  const minimum = !preferred && /(?:至少|不少于)?\s*(\d+(?:\.\d+)?)\s*年(?:及)?以上/u.exec(quote)
-  const range = /(\d+(?:\.\d+)?)\s*[-–—~至到]\s*(\d+(?:\.\d+)?)\s*年/u.exec(quote)
+  const minimum = requirement.category === 'experience' && !preferred && /(?:至少|不少于)?\s*(\d+(?:\.\d+)?)\s*年(?:及)?以上/u.exec(quote)
+  const range = requirement.category === 'experience' && /(\d+(?:\.\d+)?)\s*[-–—~至到]\s*(\d+(?:\.\d+)?)\s*年/u.exec(quote)
   let intent = normalized(quote).replace(/(?:要求|需具备|具备|具有|拥有|学历|及以上|以上)/gu, '')
   if (requirement.category === 'experience' && (minimum || range)) {
     let role = yearsIntent(quote)

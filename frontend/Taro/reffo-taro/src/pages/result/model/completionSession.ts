@@ -1,5 +1,14 @@
 import type {OptimizedResume, ProcessResult, ResumeHistory} from '@/types'
 import type {LatestResultSession} from '@/utils/result-session'
+import {normalizeRequirementAnalysis} from '@/utils/requirement-analysis'
+import {stableJsonStringify} from '@/shared/json-value'
+
+export function mergeHistoryRequirementAnalysis(session: LatestResultSession, history: ResumeHistory): LatestResultSession {
+  if (session.originHistoryId !== history.id) return session
+  const analysis = normalizeRequirementAnalysis(history.processResult?.matching?.requirement_analysis)
+  if (!analysis) return session
+  return {...session, result: {...session.result, matching: {...session.result.matching, requirement_analysis: analysis}}}
+}
 
 export function historyCompletionBaseline(history: ResumeHistory): NonNullable<LatestResultSession['baseHistorySnapshot']> {
   return {
@@ -16,13 +25,19 @@ export function sameCompletionState(
   right: Pick<OptimizedResume, 'optimized_resume' | 'completion_document'> | undefined | null,
 ) {
   return (left?.optimized_resume ?? '') === (right?.optimized_resume ?? '')
-    && JSON.stringify(left?.completion_document ?? null) === JSON.stringify(right?.completion_document ?? null)
+    && stableJsonStringify(left?.completion_document ?? null) === stableJsonStringify(right?.completion_document ?? null)
 }
 
-export function resultSnapshotKey(result: ProcessResult) {
+export function resultSnapshotKey(result: Partial<ProcessResult>) {
   const {completion_edit: _pending, action_review: _review, change_manifest: _manifest, identity_state: _identity,
     delivery_state: _delivery, changes_summary: _summary, ...optimized} = result.optimized ?? {}
-  return JSON.stringify({...result, optimized})
+  const {requirement_analysis: _readOnlyAnalysis, ...matching} = result.matching ?? {}
+  return stableJsonStringify({...result, matching, optimized})
+}
+
+/** 旧版缓存的 key 使用普通 JSON.stringify，重试时以原提交快照重新计算，沿用其提交编号。 */
+export function pendingHistorySnapshotKey(pending: LatestResultSession['pendingHistoryCommit']) {
+  return pending?.history.processResult ? resultSnapshotKey(pending.history.processResult) : pending?.snapshotKey
 }
 
 export function resolveHistorySession(

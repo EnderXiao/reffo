@@ -126,6 +126,29 @@ test('a schema-valid repair with invented evidence still fails full business val
   expect(validateJobFitMap(result, f.targets, f.resume).passed).toBe(false)
 })
 
+test('industry and responsibility scope repairs get separate exact-quote contexts in the same repair round', async () => {
+  const f = fixture(3)
+  const quotes = ['通过用户研究发现产品机会', '与设计师共同完善产品体验', '有从0到1产品建设经验']
+  const targets = f.targets.map((target, index) => ({...target, kind: 'requirement' as const, text: quotes[index]!, sourceQuote: quotes[index]!}))
+  const current = {...f.fit, links: f.fit.links.map((link, index) => ({...link,
+    difference: index === 0 ? '尚未在金融业务目标下形成机会判断' : link.difference,
+    roleBoundary: index === 1 ? '未说明独立承担整体体验设计' : index === 2 ? '未说明独立主导全过程' : link.roleBoundary}))}
+  const validation = validateJobFitMap(current, targets, f.resume)
+  expect(validation.passed).toBe(false)
+  const requests: string[][] = []
+  const repaired = await repairJobFitMap({current, schemaValidated: true, issues: validation.issues,
+    payload: {...f.payload, targets}, resume: f.resume, envelope, execute: async request => {
+      const p = payloadOf(request), selected = p.originalEnvelope.payload.targets
+      requests.push(selected.map(target => target.id))
+      expect(p.originalEnvelope.payload.resumeContext).toEqual(f.payload.resumeContext)
+      const ids = new Set(selected.map(target => target.id))
+      return {...f.fit, links: f.fit.links.filter(link => ids.has(link.targetId))}
+    }})
+  expect(requests).toEqual([[targets[0]!.id], [targets[1]!.id, targets[2]!.id]])
+  expect(validateJobFitMap(repaired, targets, f.resume).passed).toBe(true)
+  expect(repaired.links).toEqual(f.fit.links)
+})
+
 test('scoped repair cannot overwrite unaffected targets or omit the requested target', async () => {
   const f = fixture(3), current = structuredClone(f.fit) as unknown as {links: Array<Record<string, unknown>>}
   current.links[1]!.supportedAspects = [{text: '参与', evidenceIds: null}]

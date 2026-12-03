@@ -1,8 +1,8 @@
 import {expect, test} from '@jest/globals'
 import type {OptimizedResume} from '@/types'
 import {acknowledgeCompletionEdits, appendCompletionEdits, rebaseCompletionEdits} from '../model/completionJournal'
-import {applyCompletionCommand, beginRowEdit, createCompletionDocument, reconcileRowEdit, replayCompletionOperation, serializeDraft} from '@/shared/resume-completion'
-import {completionFixture, completionResult} from './completionFixture'
+import {applyCompletionCommand, beginProtectedRowEdit, reconcileProtectedRowEdit, beginRowEdit, createCompletionDocument, reconcileRowEdit, replayCompletionOperation, serializeDraft} from '@/shared/resume-completion'
+import {completionFixture, completionResult, reorderJsonKeys} from './completionFixture'
 
 function v2Document() {
   const legacy = completionFixture()
@@ -112,4 +112,38 @@ test('verified local restore operations preserve unrelated server changes', () =
     replayed = result.document
   }
   expect(replayed).toEqual(rebased.completion_document)
+})
+
+test('structured row operations rebase across unrelated edits and preserve protected slots', () => {
+  const original = v2Document()
+  const base = createCompletionDocument({...original, blocks: [...original.blocks, {blockId: 'other-row', kind: 'paragraph', prefix: '',
+    segments: [{kind: 'text', segmentId: 'other-segment', markdown: '原任职信息', origin: 'generated'}]}]})
+  const session = beginProtectedRowEdit(base, 'bullet')!
+  const local = reconcileProtectedRowEdit(base, session, session.fields!.map(field => ({...field, value: field.value.replace('需求梳理', '需求评审')})))
+  const remoteSession = beginRowEdit(base, 'other-row')!
+  const remote = reconcileRowEdit(base, remoteSession, '新任职信息')
+  if (!local.ok || !remote.ok) throw new Error('fixture failed')
+  const localState = optimized(local.document, appendCompletionEdits(optimized(base), local.document, local.operation))
+  const rebased = rebaseCompletionEdits(base, optimized(remote.document), localState)
+  expect(rebased.optimized_resume).toContain('需求评审')
+  expect(rebased.optimized_resume).toContain('新任职信息')
+  expect(rebased.optimized_resume).toContain('待完善')
+  expect(replayCompletionOperation(remote.document, rebased.completion_edit!.operations[0])).toMatchObject({ok: true, document: rebased.completion_document})
+})
+
+
+test('字段重排不产生假编辑，回放及确认前缀兼容持久化顺序', () => {
+  const base = v2Document()
+  expect(appendCompletionEdits(optimized(base), reorderJsonKeys(base))).toBeUndefined()
+  const first = edit(base, 'fill', '页面原型')
+  const journal = appendCompletionEdits(optimized(reorderJsonKeys(base)), first.document, first.operation)!
+  const second = edit(first.document, 'clear')
+  const pending = appendCompletionEdits(optimized(first.document, journal), second.document, second.operation)!
+  const acknowledged = acknowledgeCompletionEdits(optimized(second.document, pending),
+    reorderJsonKeys(optimized(first.document, journal)))
+  expect(acknowledged.completion_edit?.operations).toEqual([second.operation])
+  expect(acknowledged.completion_edit?.baseRevision).toBe(first.document.revision)
+  const local = optimized(first.document, journal)
+  const rebased = rebaseCompletionEdits(reorderJsonKeys(base), optimized(reorderJsonKeys(base)), local)
+  expect(rebased.completion_document).toEqual(first.document)
 })
