@@ -104,6 +104,22 @@ const returnCard: HomeCardItem = {
 }
 
 describe('结果页', () => {
+  test('岗位分析页有待同步草稿时可以退出生成', () => {
+    const backHome = jest.fn()
+    render(<PageView {...model} progress={{...model.progress, optimized: 'failed', interview: 'pending'}}
+      completionSaveStatus='failed' handleBackHome={backHome} />)
+    fireEvent.click(screen.getByText('退出生成'))
+    expect(backHome).toHaveBeenCalledTimes(1)
+  })
+
+  test('同步失败后仍能从岗位分析页打开简历并重试同步', async () => {
+    const retry = jest.fn().mockResolvedValue(undefined)
+    render(<PageView {...model} completionSaveStatus='failed' retryCompletionSave={retry} />)
+    fireEvent.click(screen.getByLabelText('最佳简历'))
+    fireEvent.click(await screen.findByText('重试同步'))
+    expect(retry).toHaveBeenCalledTimes(1)
+  })
+
   test('从卡片返回先退场结果内容，再执行页面缩卡', () => {
     jest.useFakeTimers()
     Object.defineProperty(document, 'startViewTransition', {

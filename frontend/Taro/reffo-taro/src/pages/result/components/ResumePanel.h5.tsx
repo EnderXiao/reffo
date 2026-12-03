@@ -34,7 +34,8 @@ export function ResumePanel({result, companyName, positionName, onOptimizedResum
     if (document.schemaVersion !== 'resume-completion-v1') throw new Error('当前保存入口不支持关联结果，请重新打开页面后再编辑')
     return onOptimizedResumeChange(serializeDraft(document))
   })
-  const editor = useResumeCompletionEditor(loaded.document, commit, onEditingChange, loaded.status === 'repair_required', saveStatus === 'saving')
+  const editor = useResumeCompletionEditor(loaded.document, commit, onEditingChange, loaded.status === 'repair_required',
+    saveStatus === 'saving', saveStatus === 'failed' && Boolean(retryCompletionSave))
   const containerRef = useRef<HTMLDivElement>(null)
   const nextGapRef = useRef(0)
   const [downloadError, setDownloadError] = useState('')

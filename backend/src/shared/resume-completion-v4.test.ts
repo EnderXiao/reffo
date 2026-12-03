@@ -146,3 +146,57 @@ test('client cannot replace server preparation topics or upgrade archive on a no
     resolvedDigest: resolved.resolvedDigest}}, previous)
   expect((later.process_result as {server_completion_upgrade_archive: unknown}).server_completion_upgrade_archive).toEqual({migrationId: 'trusted'})
 })
+
+// PostgreSQL JSONB 重排对象字段，数组顺序保持原样。
+function jsonbRoundTrip<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort((a, b) => a.length - b.length || a.localeCompare(b)).map(key => [key, item[key]])) : item)) as T
+}
+
+function saveSnapshot(doc: ResumeCompletionDocument, base: ResumeCompletionDocument,
+  operations?: NonNullable<SaveResumeHistoryInput['completion_edit']>) {
+  const markdown = serializeDraft(doc)
+  return {optimized_content: markdown, process_result: {optimized: {optimized_resume: markdown, completion_document: doc}},
+    expected_document: {documentId: base.documentId, revision: base.revision}, completion_edit: operations}
+}
+
+test('第3版含两处待补的简历经 JSONB 重排后，无编辑也能再次保存', () => {
+  const doc = createCompletionDocument({...attachIdentityCompletion(document()), revision: 3})
+  const stored = jsonbRoundTrip(doc)
+  expect(collectGaps(stored)).toHaveLength(2)
+  expect(JSON.stringify(stored)).not.toBe(JSON.stringify(doc))
+  expect(stored).toEqual(doc)
+  expect(() => assertResumeCompletionSnapshot(saveSnapshot(doc, stored), {
+    process_result: {optimized: {completion_document: stored}},
+  })).not.toThrow()
+})
+
+test('填写、整行修改和撤回都能跨 JSONB 回放，真实缺失日志及篡改仍拒绝', () => {
+  const base = document()
+  const stored = jsonbRoundTrip(base)
+  const edit = reconcileRowEdit(base, beginRowEdit(base, 'body')!, '优化门店辅导流程，完成率达到94%。')
+  if (!edit.ok || !edit.operation || edit.operation.kind === 'restore') throw new Error('fixture edit failed')
+  const journal = {documentId: base.documentId, baseRevision: base.revision, operations: [edit.operation]}
+  const previous = {process_result: {optimized: {completion_document: stored}}}
+  expect(() => assertResumeCompletionSnapshot(saveSnapshot(edit.document, stored, journal), previous)).not.toThrow()
+  const gapEdit = filled(base)
+  expect(() => assertResumeCompletionSnapshot(saveSnapshot(gapEdit.document, stored, {
+    documentId: base.documentId, baseRevision: base.revision, operations: [gapEdit.operation!],
+  }), previous)).not.toThrow()
+  expect(() => assertResumeCompletionSnapshot(saveSnapshot(edit.document, stored), previous)).toThrow('操作记录缺失')
+  const restore = {kind: 'restore' as const, documentId: base.documentId, baseRevision: edit.document.revision,
+    previousDocument: base, operation: edit.operation}
+  const undone = replayCompletionOperation(jsonbRoundTrip(edit.document), restore)
+  expect(undone.ok).toBe(true)
+  if (!undone.ok) return
+  expect(() => assertResumeCompletionSnapshot(saveSnapshot(undone.document, stored, {
+    ...journal, operations: [...journal.operations, restore],
+  }), previous)).not.toThrow()
+  const forged = jsonbRoundTrip(edit.document)
+  forged.blocks[0].unitId = 'forged-unit'
+  expect(validateCompletionDocument(forged).ok).toBe(true)
+  expect(serializeDraft(forged)).toBe(serializeDraft(edit.document))
+  expect(() => assertResumeCompletionSnapshot(saveSnapshot(forged, stored, journal), previous)).toThrow('填写快照与编辑操作不一致')
+  const rowSession = beginRowEdit(base, 'body')!
+  expect(reconcileRowEdit(stored, rowSession, '优化门店辅导流程，完成率达到94%。').ok).toBe(true)
+})

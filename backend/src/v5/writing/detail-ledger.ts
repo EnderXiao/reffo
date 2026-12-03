@@ -147,8 +147,46 @@ export function stableDetailIds(entry: EntryBrief, details: DetailAssessment[]):
     : `detail:${digest([entry.scopeId, detail.detailKind, detail.subject, [...detail.anchorEvidenceIds].sort()])}`]))
 }
 
+/** Move only the existing optional clause, with its original template, hint and metric metadata. */
+export function relocateMisplacedGap(entry: EntryBrief, written: WrittenEntry, issue: ValidationIssue): WrittenEntry {
+  if (issue.code !== 'WRITER_DETAIL_INVALID' || issue.subcode !== 'ANCHOR_NOT_RENDERED_IN_PARAGRAPH'
+    || issue.paragraphIndex === undefined || issue.segmentIndex === undefined || !issue.detailId
+    || entry.slot.kind !== 'business_bullet' || !entry.scopeId || !entry.gapContextComplete) return written
+  const source = written.paragraphs[issue.paragraphIndex]
+  const gap = source?.segments?.[issue.segmentIndex]
+  const detail = written.detailAssessments?.find(item => item.detailId === issue.detailId)
+  if (gap?.kind !== 'optional_gap_clause' || gap.detailId !== issue.detailId || detail?.decision !== 'supplement'
+    || detail.detailKind !== gap.template || !['missing', 'ambiguous'].includes(detail.sourceState)
+    || detail.answerEvidenceIds.length || !detail.anchorEvidenceIds.length) return written
+  const admitted = new Set(entry.facts.filter(fact => fact.scopeId === entry.scopeId).map(fact => fact.evidenceId))
+  if (!detail.anchorEvidenceIds.every(id => admitted.has(id))) return written
+  // A punctuation segment can share its preceding fact's citations. Only a
+  // substantive fact carrying every anchor identifies a place to insert the gap.
+  const targets = written.paragraphs.filter(paragraph => detail.anchorEvidenceIds.every(id => paragraph.evidenceIds.includes(id)))
+  if (targets.length !== 1 || targets[0] === source) return written
+  const target = targets[0]
+  if (written.actionReceipts?.some(receipt => receipt.detailIds.includes(detail.detailId)
+    && (!target.unitId || !receipt.unitIds.includes(target.unitId)))) return written
+  const anchors = (target.segments ?? []).flatMap((segment, index) => segment.kind === 'fact'
+    && /[\p{L}\p{N}]/u.test(segment.text) && detail.anchorEvidenceIds.every(id => segment.evidenceIds.includes(id)) ? [index] : [])
+  if (anchors.length !== 1) return written
+  const paragraphs = written.paragraphs.map((paragraph, index) => {
+    if (paragraph !== target && index !== issue.paragraphIndex) return paragraph
+    const segments = [...paragraph.segments!]
+    if (paragraph === target) segments.splice(anchors[0] + 1, 0, gap)
+    else segments.splice(issue.segmentIndex!, 1)
+    return {...paragraph, segments: normalizeOptionalGapPunctuation(segments)}
+  })
+  return {...written, paragraphs}
+}
+
 /** Last-resort, per-entry source projection after bounded correction. No unresolved result is promoted. */
 export function safeRecoveredEntry(entry: EntryBrief, rejected?: {written: WrittenEntry; issues: ValidationIssue[]; otherEntries?: WrittenEntry[]; renderedSkills?: Array<{text: string; evidenceIds: string[]}>; sourceParagraphIndices?: readonly number[]}): WrittenEntry {
+  if (rejected?.issues.some(issue => issue.code === 'WRITER_DETAIL_INVALID'
+    && ['ANCHOR_NOT_RENDERED_IN_PARAGRAPH', 'DECISION_GAP_MISMATCH'].includes(issue.subcode ?? ''))) {
+    // Replacing paragraphs with source facts cannot restore a missing or unanchored clause.
+    throw new SupportedWritingError(rejected.issues)
+  }
   if (rejected?.issues.length && rejected.issues.every(issue => issue.code === 'WRITER_GAP_OMISSION_INVALID')) {
     const invalidDetails = new Set((entry.detailSeeds ?? []).filter(seed => {
       const detail = rejected.written.detailAssessments?.find(detail => detail.detailId === seed.detailId)
@@ -180,6 +218,49 @@ export function safeRecoveredEntry(entry: EntryBrief, rejected?: {written: Writt
   const retained = core.length ? core : facts.slice(0, 1)
   if (!retained.length) throw new SupportedWritingError([writingIssue('WRITER_RECOVERY_NO_SAFE_FACT', entry.slot.outputPath, [],
     '局部恢复没有可准入的来源事实，不能通过清空条目交付。')])
+  if (rejected?.issues.length && entry.slot.kind === 'business_bullet'
+    && rejected.issues.every(issue => issue.code === 'WRITER_EVIDENCE_INVALID'
+      && issue.paragraphIndex !== undefined && issue.segmentIndex !== undefined)) {
+    const allowed = new Set(facts.map(fact => fact.evidenceId))
+    const contextOnly = new Set(entry.gapContextFacts.filter(fact => fact.scopeId === entry.scopeId
+      && !allowed.has(fact.evidenceId)).map(fact => fact.evidenceId))
+    const invalid = rejected.issues.flatMap(issue => issue.evidenceIds.filter(id => !allowed.has(id)))
+    if (!invalid.length || invalid.some(id => !contextOnly.has(id))) throw new SupportedWritingError(rejected.issues)
+    const paragraphs = rejected.written.paragraphs.flatMap((paragraph, paragraphIndex) => {
+      const affected = rejected.issues.filter(issue => issue.paragraphIndex === paragraphIndex)
+      if (!affected.length) return [paragraph]
+      if (!paragraph.segments) throw new SupportedWritingError(rejected.issues)
+      const failed = new Set(affected.map(issue => issue.segmentIndex))
+      const safeFactRemains = paragraph.segments.some((segment, index) => !failed.has(index)
+        && segment.kind === 'fact' && segment.text.trim() && segment.evidenceIds.every(id => allowed.has(id)))
+      const gapAnchors = new Set(paragraph.segments.flatMap(segment => segment.kind === 'optional_gap_clause'
+        ? rejected.written.detailAssessments?.find(detail => detail.detailId === segment.detailId)?.anchorEvidenceIds ?? [] : []))
+      const restored = new Set<string>()
+      const segments = paragraph.segments.flatMap((segment, segmentIndex) => {
+        if (!failed.has(segmentIndex)) return [segment]
+        if (segment.kind !== 'fact') throw new SupportedWritingError(rejected.issues)
+        const cited = facts.filter(fact => segment.evidenceIds.includes(fact.evidenceId))
+        // A preserved blank needs its own admitted practice anchor. Copy that
+        // source verbatim only when removing the bad claim leaves no safe fact.
+        const sources = cited.length || safeFactRemains ? cited : facts.filter(fact => gapAnchors.has(fact.evidenceId))
+        return sources.filter(fact => !restored.has(fact.evidenceId)).map(fact => {
+          restored.add(fact.evidenceId)
+          return {kind: 'fact' as const, text: fact.text, evidenceIds: [fact.evidenceId]}
+        })
+      })
+      if (!segments.some(segment => segment.kind === 'fact' && segment.text.trim())) {
+        if (segments.some(segment => segment.kind !== 'fact')) throw new SupportedWritingError(rejected.issues)
+        return []
+      }
+      const normalized = normalizeOptionalGapPunctuation(segments)
+      return [{...paragraph, segments: normalized, text: projectFactSegments(normalized), evidenceIds: segmentEvidenceIds(normalized)}]
+    })
+    if (paragraphs.length) {
+      const units = new Set(paragraphs.map(paragraph => paragraph.unitId))
+      return {...rejected.written, paragraphs,
+        actionReceipts: rejected.written.actionReceipts?.filter(receipt => receipt.unitIds.every(id => units.has(id)))}
+    }
+  }
   const coverage: EntryCoverage = ['responsibility', 'project', 'problem', 'solution', 'result'].map(value => {
     const element = value as import('@/shared/resume-completion').FiveElement
     if (entry.slot.kind !== 'business_bullet') return {element, status: 'not_applicable', evidenceIds: [],

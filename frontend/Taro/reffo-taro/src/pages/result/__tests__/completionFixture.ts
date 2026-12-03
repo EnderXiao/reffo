@@ -21,3 +21,9 @@ export function completionResult(document: ResumeCompletionDocument = completion
     interview: {questions: [], story_recommendations: [], follow_up_questions: []},
   }
 }
+
+/** 模拟持久化读取时的对象字段重排，数组原序。 */
+export function reorderJsonKeys<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).reverse()) : item)) as T
+}

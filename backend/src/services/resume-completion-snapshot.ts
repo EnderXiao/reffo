@@ -1,4 +1,5 @@
 import type {ResumeHistoryRecord} from '@/types'
+import {stableJsonStringify} from '@/shared/json-value'
 import {validateActionPlan, reconcileEditorialActions, buildChangeManifest, changeManifestDescriptions, type ResumeChangeManifest, type ResumeActionPlan, type ResolvedResumeActionPlan, type ResumeActionReview} from '@/shared/resume-actions'
 import {collectGaps, completionIdentityName, completionVersion, hasLinkedCompletion} from '@/shared/resume-completion'
 import {replayCompletionOperation, serializeDraft, validateCompletionDocument, validateOmissionSafety,
@@ -38,7 +39,7 @@ export function withoutPendingCompletionEdits(value: unknown): unknown {
 }
 
 function assertReplay(input: Pick<SaveResumeHistoryInput, 'completion_edit'>, base: ResumeCompletionDocument, target: ResumeCompletionDocument) {
-  if (JSON.stringify(base) === JSON.stringify(target)) return
+  if (stableJsonStringify(base) === stableJsonStringify(target)) return
   if (base.schemaVersion !== target.schemaVersion || base.documentId !== target.documentId) {
     throw new ResumeCompletionSnapshotError('RESUME_COMPLETION_MISMATCH', '填写文档身份已改变，请重新打开当前简历后保存')
   }
@@ -56,7 +57,7 @@ function assertReplay(input: Pick<SaveResumeHistoryInput, 'completion_edit'>, ba
     if (!result.ok) throw new ResumeCompletionSnapshotError('RESUME_COMPLETION_MISMATCH', result.issues[0]?.message || '填写操作无法核对')
     replayed = result.document
   }
-  if (JSON.stringify(replayed) !== JSON.stringify(target)) {
+  if (stableJsonStringify(replayed) !== stableJsonStringify(target)) {
     throw new ResumeCompletionSnapshotError('RESUME_COMPLETION_MISMATCH', '填写快照与编辑操作不一致，请恢复完整编辑状态后保存')
   }
 }
@@ -64,7 +65,7 @@ function assertReplay(input: Pick<SaveResumeHistoryInput, 'completion_edit'>, ba
 type PreviousCompletionSnapshot = Pick<ResumeHistoryRecord, 'process_result'> &
   Partial<Pick<ResumeHistoryRecord, 'optimized_content' | 'progress'>>
 
-function canSeedPartialHistory(previous?: PreviousCompletionSnapshot | null) {
+export function canSeedPartialHistory(previous?: PreviousCompletionSnapshot | null) {
   return Boolean(previous && previous.optimized_content === '' && previous.progress && previous.progress.optimized !== 'done' &&
     !record(record(previous.process_result)?.optimized)?.completion_document)
 }

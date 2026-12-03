@@ -14,7 +14,7 @@ import {
 } from '@/services/backgroundGeneration'
 import {useResumeWorkspaceStore} from '@/store/resumeWorkspaceStore'
 import {useHistoryStore} from '@/store/historyStore'
-import type {ResumeHistory, ResumeStrategyReview} from '@/types'
+import type {ProcessResult, ResumeHistory, ResumeStrategyReview} from '@/types'
 import {resumeTextFingerprint} from '@/shared/resume-strategy'
 import {
   getLatestResultSession,
@@ -272,6 +272,106 @@ describe('后台面试建议与简历交付', () => {
     expect(result.current.needsCompletion).toBe(true)
   })
 
+  test.each([
+    ['guest', {recommendationOptionToken: 'dynamic-option'}],
+    ['guest', {presetJdId: 'engineer-software'}],
+    ['account', {recommendationOptionToken: 'dynamic-option'}],
+    ['account', {presetJdId: 'engineer-software'}],
+    ['local', {recommendationOptionToken: 'dynamic-option'}],
+    ['local', {presetJdId: 'engineer-software'}],
+  ] as const)('Landing 恢复面试使用实际保存位置：%s %j', async (mode, job) => {
+    mockResultId = null
+    const config = {appEnv: mode === 'local' ? 'local' as const : 'prod' as const, databaseProvider: 'sqlite' as const,
+      authRequired: mode !== 'local', supabase: {url: '', publishableKey: '', storageBucket: '', projectEnv: '' as const}}
+    jest.mocked(getPublicRuntimeConfig).mockResolvedValue(config)
+    if (mode !== 'account') useAuthStore.setState({session: null})
+    const history = {...managedHistory('pending'), interviewTask: undefined}
+    const session = createSession()
+    const doc = history.processResult!.optimized!.completion_document!
+    Object.assign(session, {
+      originHistoryId: history.id,
+      baseHistorySnapshot: historyCompletionBaseline(history),
+      progress: history.progress,
+      result: history.processResult,
+      context: {...session.context, ...job},
+    })
+    const loadAccountHistory = jest.spyOn(useHistoryStore.getState(), 'loadHistory').mockResolvedValue(history)
+    const loadLocalHistory = jest.spyOn(resumeHistoryApi, 'getHistory').mockResolvedValue(history)
+    const generate = jest.mocked(resumeApi.generateInterviewSuggestions).mockResolvedValue({...interview, questions: ['简述项目']})
+    const {result} = renderHook(() => usePageModel({enteredFromLanding: true, initialSession: session}))
+    await waitFor(() => expect(result.current.progress.interview).toBe('done'))
+    if (mode === 'guest') {
+      expect(loadAccountHistory).not.toHaveBeenCalled()
+      expect(loadLocalHistory).not.toHaveBeenCalled()
+      expect(generate.mock.calls[0][3]).toEqual({landing: true, ...job})
+    } else {
+      expect(generate.mock.calls[0][3]).toEqual({historyId: history.id, documentRef: {
+        documentId: doc.documentId, revision: doc.revision, resolvedDigest: undefined,
+      }})
+    }
+    expect(resumeApi.generateOptimizedResume).not.toHaveBeenCalled()
+  })
+
+  test.each([true, false])('后台任务生成简历失败，重试同一任务；路由携带 jobId=%s', async explicit => {
+    const id = '11111111-1111-4111-8111-111111111111'
+    mockResultId = `JD-${id}`
+    mockGenerationJobId = explicit ? id : null
+    const partial: ResumeHistory = {...managedHistory('pending'), id: mockResultId, interviewTask: undefined,
+      optimizedContent: '', processResult: {analysis, matching},
+      progress: {analysis: 'done', matching: 'done', optimized: 'failed', interview: 'pending'}}
+    const failed = createGenerationTask({id, history_id: partial.id, stage: 'optimized', status: 'failed', error: '生成中断'})
+    const queued = {...failed, status: 'queued' as const, updated_at: '2026-10-13T12:00:04.000Z'}
+    jest.spyOn(useHistoryStore.getState(), 'loadHistory').mockResolvedValue(partial)
+    jest.mocked(generationTasksApi.get).mockResolvedValueOnce(failed).mockResolvedValue(queued)
+    jest.mocked(generationTasksApi.action).mockResolvedValue(queued)
+    const {result} = renderHook(() => usePageModel())
+    await waitFor(() => expect(result.current.generationError).toBe('生成中断'))
+    await act(async () => { await result.current.handleRetryStage('resume') })
+    expect(generationTasksApi.action).toHaveBeenCalledWith(id, 'retry')
+    expect(resumeApi.generateOptimizedResume).not.toHaveBeenCalled()
+    expect(result.current.progress.optimized).toBe('generating')
+  })
+
+  test.each([
+    [true, 'pending'], [false, 'generating'], [false, 'failed'],
+  ] as const)('旧单步稿在空历史上先同步第零版文档，后台旧失败不覆盖正文；local 免登录=%s，面试原状态=%s', async (local, status) => {
+    const id = '11111111-1111-4111-8111-111111111112'
+    mockResultId = `JD-${id}`
+    const ready = managedHistory('pending')
+    const partial: ResumeHistory = {...ready, id: mockResultId, optimizedContent: '', interviewTask: undefined,
+      processResult: {analysis, matching}, progress: {analysis: 'done', matching: 'done', optimized: 'failed', interview: 'pending'}}
+    const session: LatestResultSession = {...createSession(), result: ready.processResult as ProcessResult, originHistoryId: partial.id,
+      baseHistorySnapshot: historyCompletionBaseline(partial), progress: {analysis: 'done', matching: 'done', optimized: 'done', interview: status}}
+    jest.mocked(getLatestResultSession).mockResolvedValue(session)
+    if (local) {
+      useAuthStore.setState({session: null})
+      jest.mocked(getPublicRuntimeConfig).mockResolvedValue({appEnv: 'local', databaseProvider: 'sqlite', authRequired: false,
+        supabase: {url: '', publishableKey: '', storageBucket: '', projectEnv: ''}})
+      jest.spyOn(resumeHistoryApi, 'getHistory').mockResolvedValue(partial)
+    } else {
+      jest.mocked(getPublicRuntimeConfig).mockResolvedValue({appEnv: 'nonprod', databaseProvider: 'supabase', authRequired: true,
+        supabase: {url: '', publishableKey: '', storageBucket: '', projectEnv: 'nonprod'}})
+      jest.spyOn(useHistoryStore.getState(), 'loadHistory').mockResolvedValue(partial)
+    }
+    jest.mocked(generationTasksApi.get).mockResolvedValue(createGenerationTask({id, history_id: partial.id, status: 'failed', stage: 'optimized'}))
+    const doc = ready.processResult!.optimized!.completion_document!
+    const stored = (updates: Partial<ResumeHistory>) => ({...ready, ...updates, interviewTask: undefined,
+      commitAck: {commit_id: updates.completionCommit!.commitId, document_id: doc.documentId, revision: doc.revision}})
+    const write = local ? jest.spyOn(resumeHistoryApi, 'updateHistory').mockImplementation(async (_id, updates) => stored(updates))
+      : jest.spyOn(useHistoryStore.getState(), 'updateHistory').mockImplementation(async (_id, updates) => { useHistoryStore.getState().acceptHistory(stored(updates)) })
+    const generate = jest.mocked(resumeApi.generateInterviewSuggestions).mockResolvedValue({...interview, questions: ['解释项目交付']})
+    const {result} = renderHook(() => usePageModel())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await waitFor(() => expect(result.current.progress).toMatchObject({optimized: 'done', interview: 'failed'}))
+    expect(generate).not.toHaveBeenCalled()
+    expect(result.current.result?.optimized.optimized_resume).toBe(ready.optimizedContent)
+    await act(async () => { await result.current.handleRetryStage('interview') })
+    expect(write).toHaveBeenCalled()
+    expect(write.mock.invocationCallOrder[0]).toBeLessThan(generate.mock.invocationCallOrder[0])
+    expect(generate.mock.calls[0][3]).toMatchObject({historyId: partial.id, documentRef: {documentId: doc.documentId, revision: 0}})
+    expect(result.current.progress.interview).toBe('done')
+  })
+
   test('面试失败后独立重试，并从历史记录读取已生成建议', async () => {
     jest.useFakeTimers()
     const failed = managedHistory('failed')
@@ -521,6 +621,19 @@ describe('Result usePageModel workspace generation state', () => {
     renderHook(() => usePageModel())
     await waitFor(() => expect(resumeApi.generateOptimizedResume).toHaveBeenCalledWith(analysis, matching,
       {resumeParseId: session.context.resumeParseId, jdParseId: session.context.jdParseId}))
+  })
+
+  test('动态岗位从匹配阶段恢复后，三个后续请求都使用原选项令牌', async () => {
+    const session = createSession()
+    session.context.recommendationOptionToken = 'dynamic-option'
+    session.progress!.matching = 'pending'
+    jest.mocked(resumeApi.matchResume).mockResolvedValue(matching)
+    renderHook(() => usePageModel({initialSession: session}))
+    await waitFor(() => expect(resumeApi.generateInterviewSuggestions).toHaveBeenCalledTimes(1))
+    const option = {recommendationOptionToken: 'dynamic-option'}
+    expect(resumeApi.matchResume).toHaveBeenCalledWith(analysis, option, {landing: true})
+    expect(resumeApi.generateOptimizedResume).toHaveBeenCalledWith(analysis, matching, {landing: true, ...option})
+    expect(resumeApi.generateInterviewSuggestions).toHaveBeenCalledWith(analysis, matching, optimized, {landing: true, ...option})
   })
 
   test('生成失败写入统一 failed 状态和错误', async () => {
@@ -1034,6 +1147,35 @@ describe('结构化填写自动远端提交', () => {
     useHistoryStore.setState({histories: []})
   })
 
+  test.each([
+    ['RESUME_VERSION_CONFLICT', '简历已有更新，本地修改已保留，请核对最新版本后保存'],
+    ['RESUME_COMPLETION_MISMATCH', '本次编辑未能核对，请保留当前页面后重试'],
+  ])('完成遇到 %s 时提示一次并保留待提交稿', async (code, message) => {
+    jest.clearAllMocks()
+    mockResultId = null
+    mockGenerationJobId = null
+    useAuthStore.setState({session: {accessToken: 'test-token', user: {id: 'save-conflict-user'}}})
+    const document = createCompletionDocument({...completionV2Fixture(), schemaVersion: 'resume-completion-v4'})
+    const session = {...createSession(), result: completionResult(document),
+      progress: {analysis: 'done', matching: 'done', optimized: 'done', interview: 'done'} as const}
+    jest.mocked(getLatestResultSession).mockResolvedValue(session)
+    jest.mocked(saveLatestResultSession).mockResolvedValue(undefined)
+    jest.spyOn(useHistoryStore.getState(), 'addHistory').mockRejectedValue(new RequestError('测试冲突', code, 409))
+    jest.spyOn(feedback, 'error').mockImplementation(() => undefined)
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const {result} = renderHook(() => usePageModel())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await act(async () => { await result.current.handleComplete() })
+    expect(feedback.error).toHaveBeenCalledTimes(1)
+    expect(feedback.error).toHaveBeenCalledWith(message)
+    expect(mockNavigate).not.toHaveBeenCalled()
+    expect(result.current.saved).toBe(false)
+    expect(result.current.result?.optimized.completion_document).toEqual(document)
+    const pending = jest.mocked(saveLatestResultSession).mock.calls.at(-1)![0].pendingHistoryCommit
+    expect(pending?.history.processResult?.optimized?.completion_document).toEqual(document)
+    expect(pending?.history.completionCommit?.commitId).toBeTruthy()
+  })
+
   test('网络失败与刷新保留 journal 和 commit，确认后才能下载当前 revision', async () => {
     jest.clearAllMocks()
     mockResultId = null
@@ -1066,6 +1208,9 @@ describe('结构化填写自动远端提交', () => {
     const persistedSession = jest.mocked(saveLatestResultSession).mock.calls.at(-1)![0]
     expect(persistedSession.pendingHistoryCommit?.history.completionCommit?.commitId).toBe(requests[0].completionCommit!.commitId)
     unmount()
+    // 模拟发布前保留在本地的旧 JSON.stringify 快照键，重试仍沿用原提交。
+    const pending = persistedSession.pendingHistoryCommit!
+    pending.snapshotKey = JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(pending.snapshotKey)).reverse()))
     jest.mocked(getLatestResultSession).mockResolvedValue(persistedSession)
     const recoveredHook = renderHook(() => usePageModel())
     result = recoveredHook.result

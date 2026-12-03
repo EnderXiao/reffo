@@ -6,8 +6,8 @@ import { RequestAuthError, resolveRequestUser } from '@/auth/request-context'
 import { resumeHistoryRepository } from '@/repositories/resume-history-repository'
 import type { ApiResponse, ResumeHistoryRecord, ResumeHistorySummaryRecord } from '@/types'
 import { buildResumeValueSummary } from '@/shared/resume-strategy'
-import {completionDocumentFromSnapshot, ResumeCompletionSnapshotError} from '@/services/resume-completion-snapshot'
-import {loadCompletionBaselineBundle} from '@/services/resume-completion-baseline'
+import {ResumeCompletionSnapshotError} from '@/services/resume-completion-snapshot'
+import {firstHistoryCompletionBaseline} from '@/services/resume-completion-baseline'
 import {ResumeHistoryCommitError} from '@/services/resume-history-commit'
 import {clearOwnerResumeExtractionCache} from '@/v5/single-step-adapter'
 import {reviewSidecar} from '@/services/resume-review-service'
@@ -248,10 +248,8 @@ export const resumeHistoryRoutes = new Elysia({ prefix: '/api/v1/resume-history'
     async ({ body, headers, set }) => {
       try {
         const userContext = await resolveRequestUser(headers)
-        const document = completionDocumentFromSnapshot(body.process_result)
         const existing = body.id ? await resumeHistoryRepository.findById(userContext, body.id) : null
-        const bundle = !existing && document && document.schemaVersion !== 'resume-completion-v1'
-          ? await loadCompletionBaselineBundle(userContext.userId, body.process_result) : undefined
+        const bundle = await firstHistoryCompletionBaseline(userContext.userId, body.process_result, existing)
         const result = await resumeHistoryRepository.save(userContext, {...body, completion_baseline: bundle?.document, action_baseline: bundle?.actionBaseline})
 
         const response: ApiResponse<ResumeHistoryRecord> = {
@@ -409,7 +407,11 @@ export const resumeHistoryRoutes = new Elysia({ prefix: '/api/v1/resume-history'
     async ({ params, body, headers, set }) => {
       try {
         const userContext = await resolveRequestUser(headers)
-        const result = await resumeHistoryRepository.update(userContext, params.id, {...body, completion_baseline: undefined})
+        const existing = body.process_result ? await resumeHistoryRepository.findById(userContext, params.id) : null
+        const bundle = existing ? await firstHistoryCompletionBaseline(userContext.userId, body.process_result, existing) : undefined
+        const result = await resumeHistoryRepository.update(userContext, params.id, {
+          ...body, completion_baseline: bundle?.document, action_baseline: bundle?.actionBaseline,
+        })
 
         if (!result) {
           set.status = 404

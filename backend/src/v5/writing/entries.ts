@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import {buildDetailSeeds, inspectDetailLedger, stableDetailIds, type DetailSeed} from './detail-ledger'
+import {buildDetailSeeds, inspectDetailLedger, relocateMisplacedGap, stableDetailIds, type DetailSeed} from './detail-ledger'
 import type {ActionReceipt, OptimizationAction} from '@/shared/resume-actions'
 import type { CompositionBlueprintSlot, CompositionSectionKey } from '@/v5/composition/contract'
 import type { EvidenceAtom, GenerationPolicy, ResumeEvidenceBundle, V5ResumePlan, ValidationIssue, WritingIssueOrigin } from '@/v5/types'
@@ -668,14 +668,35 @@ export function compileEntryWriting(input: {
   const receiptWarnings: ValidationIssue[] = []
   for (const entry of entries) {
     const written = byId.get(entry.entryId)!
-    const issues = inspectEntrySkeleton({coverage: written.coverage, paragraphs: written.paragraphs,
+    const skeleton = {coverage: written.coverage, paragraphs: written.paragraphs,
       gapDecisions: written.gapDecisions, requireGapDecisions: output.contractVersion === 'entry-writing-v3',
       requireInformationRouting: output.contractVersion === ENTRY_WRITING_POLICY,
       requireDetails: ['entry-writing-v4', 'entry-writing-v5', ENTRY_WRITING_POLICY].includes(output.contractVersion), detailAssessments: written.detailAssessments,
       uncertaintyResolutions: written.uncertaintyResolutions, sourceUncertainties: entry.sourceUncertainties,
       gapContextFacts: entry.gapContextFacts, gapContextComplete: entry.gapContextComplete, targetTaskIds: entry.taskIds,
       facts: entry.facts, identityEvidenceIds: entry.projectIdentity?.evidenceIds, hasProjectIdentity: ['project', 'research'].includes(entry.section) && Boolean(entry.projectIdentity?.text),
-      atoms: input.resume.evidenceAtoms, scopeId: entry.scopeId, business: entry.slot.kind === 'business_bullet', outputPath: entry.slot.outputPath, entryId: entry.entryId})
+      atoms: input.resume.evidenceAtoms, scopeId: entry.scopeId, business: entry.slot.kind === 'business_bullet', outputPath: entry.slot.outputPath, entryId: entry.entryId}
+    let issues = inspectEntrySkeleton(skeleton)
+    if (issues.length === 1 && issues[0].subcode === 'ANCHOR_NOT_RENDERED_IN_PARAGRAPH') {
+      const relocated = relocateMisplacedGap(entry, written, issues[0])
+      if (relocated !== written && !inspectEntrySkeleton({...skeleton, paragraphs: relocated.paragraphs}).length) {
+        written.paragraphs = relocated.paragraphs
+        issues = []
+      }
+    }
+    const allowedEvidence = new Set(entry.facts.map(fact => fact.evidenceId))
+    for (const [paragraphIndex, paragraph] of written.paragraphs.entries()) {
+      const references = paragraph.segments
+        ? paragraph.segments.flatMap((segment, segmentIndex) => segment.kind === 'fact' ? [{evidenceIds: segment.evidenceIds, segmentIndex}] : [])
+        : [{evidenceIds: paragraph.evidenceIds, segmentIndex: undefined}]
+      for (const {evidenceIds, segmentIndex} of references) {
+        if (evidenceIds.every(id => allowedEvidence.has(id))
+          && (paragraph.segments || new Set(evidenceIds).size === evidenceIds.length)) continue
+        issues.push({...writingIssue(`WRITER_EVIDENCE_INVALID:${paragraphIndex}:${segmentIndex ?? 'paragraph'}`,
+          entry.slot.outputPath, evidenceIds, '本句引用了正文准入范围外的材料或重复引用；请按允许的来源事实修正本句。'),
+          code: 'WRITER_EVIDENCE_INVALID', paragraphIndex, ...(segmentIndex === undefined ? {} : {segmentIndex})})
+      }
+    }
     if (output.contractVersion === ENTRY_WRITING_POLICY) {
       for (const [paragraphIndex, paragraph] of written.paragraphs.entries()) {
         if (!paragraph.evidenceIds.some(id => entry.informationRouting?.some(assertion => assertion.evidenceId === id))) continue
@@ -944,7 +965,11 @@ export function compileEntryWriting(input: {
     } catch (error) {
       if (!(error instanceof SupportedWritingError)) throw error
       // 渲染段落可由多段草稿合并；纠正始终定位 rejectedEntries 中的原始段落。
-      throw new SupportedWritingError([...locateIssues(entryIssues, 'entry'), ...locateIssues(error.issues, 'compiler')], sourceParagraphIndicesByPath)
+      const preciseIssues = locateIssues(entryIssues, 'entry')
+      const compilerIssues = locateIssues(error.issues, 'compiler').filter(issue => issue.code !== 'WRITER_EVIDENCE_INVALID'
+        || !preciseIssues.some(precise => precise.code === issue.code && precise.writingOrigin?.kind === 'model'
+          && issue.writingOrigin?.kind === 'model' && precise.writingOrigin.entryId === issue.writingOrigin.entryId))
+      throw new SupportedWritingError([...preciseIssues, ...compilerIssues], sourceParagraphIndicesByPath)
     }
   }
   let result

@@ -4,6 +4,7 @@ import LandingPage from '../index'
 import {useAuthStore} from '@/store/authStore'
 import {useHistoryStore} from '@/store/historyStore'
 import {useLandingFlowStore} from '@/store/landingFlowStore'
+import type {LandingJobOption} from '@/store/landingFlowStore'
 import {resumeWorkspaceActions} from '@/store/resumeWorkspaceStore'
 import {useSourceResumeStore} from '@/store/sourceResumeStore'
 import {feedback} from '@/utils/feedback'
@@ -11,7 +12,8 @@ import {navigation} from '@/utils/navigation'
 import {setJSON, storage} from '@/utils/storage'
 import {pickAndParseResumeFile} from '@/utils/resume-file-upload'
 import {routePaths} from '@/shared/routing'
-import {formatLandingJobDescription, LANDING_PRESET_JOB_DESCRIPTIONS} from '../constants/job-descriptions'
+import {formatLandingJobDescription, getLandingPresetJobDescriptions} from '../constants/job-descriptions'
+import {resumeApi} from '@/services/resume'
 
 jest.mock('@/store/authStore', () => ({
   useAuthStore: {
@@ -64,6 +66,13 @@ jest.mock('@/utils/resume-file-upload', () => ({
   formatResumeFileSize: (size: number) => `${Math.max(1, Math.round(size / 1024))} Kb`,
   isResumeFileUploadCancelled: (error: unknown) => /cancel|取消/i.test(String(error || '')),
   pickAndParseResumeFile: jest.fn(),
+}))
+
+jest.mock('@/services/resume', () => ({
+  resumeApi: {
+    analyzeResume: jest.fn(),
+    recommendLandingJobs: jest.fn(),
+  },
 }))
 
 jest.mock('@/pages/create/utils/jobDescriptionAttachment', () => ({
@@ -130,6 +139,26 @@ const mockReLaunch = navigation.reLaunch as jest.Mock
 const mockStorageGetItem = storage.getItem as jest.Mock
 const mockStorageSetItem = storage.setItem as jest.Mock
 const mockSetJSON = setJSON as jest.Mock
+const mockAnalyzeResume = resumeApi.analyzeResume as jest.Mock
+const mockRecommendLandingJobs = resumeApi.recommendLandingJobs as jest.Mock
+
+const mockRecommendedJobs: LandingJobOption[] = [
+  {
+    id: 'dynamic-direct', title: '直接匹配岗位', company: '示例公司', location: '上海',
+    experience: '1–3 年', summary: '直接使用现有经验', responsibilities: ['完成相关工作'],
+    accent: '#f4bf16', recommendation_option_token: 'direct-option-token',
+  },
+  {
+    id: 'dynamic-horizontal', title: '横向迁移岗位', company: '示例公司', location: '上海',
+    experience: '1–3 年', summary: '迁移已有技能', responsibilities: ['完成协作工作'],
+    accent: '#25a88a', recommendation_option_token: 'horizontal-option-token',
+  },
+  {
+    id: 'dynamic-cross-industry', title: '跨行业岗位', company: '示例公司', location: '上海',
+    experience: '1–3 年', summary: '探索跨行业机会', responsibilities: ['完成支持工作'],
+    accent: '#ad63ee', recommendation_option_token: 'cross-option-token',
+  },
+]
 
 async function enterQueueStep(container: HTMLElement) {
   await act(async () => {
@@ -215,6 +244,12 @@ describe('启动封页', () => {
     mockStorageGetItem.mockResolvedValue('1')
     mockStorageSetItem.mockResolvedValue(undefined)
     mockSetJSON.mockResolvedValue(undefined)
+    mockAnalyzeResume.mockReset()
+    mockRecommendLandingJobs.mockReset().mockResolvedValue({
+      recommendation_id: 'recommendation-1',
+      expires_at: '2026-12-02T00:30:00.000Z',
+      jobs: mockRecommendedJobs,
+    })
 
     mockUseAuthStoreGetState.mockReturnValue({restoreSession})
     mockUseHistoryStoreGetState.mockReturnValue({
@@ -860,9 +895,9 @@ describe('启动封页', () => {
     expect(screen.getByText(/重新匹配简历与岗位的价值/)).not.toBeNull()
     expect(Array.from(container.querySelectorAll('.reffo-landing-onboarding__target-file-title'))
       .map(node => node.textContent)).toEqual([
-        '初级前端工程师',
-        '业务数据分析师',
         '用户运营专员',
+        '客户成功运营专员',
+        '文旅活动运营专员',
       ])
     expect(container.querySelectorAll('.reffo-landing-onboarding__target-file')).toHaveLength(3)
     expect(container.querySelector('.reffo-landing-onboarding__target-folder-owner')?.textContent).toBe('小陈')
@@ -899,7 +934,7 @@ describe('启动封页', () => {
       expect(node).toBe(targetFileNodes[index])
     })
     expect(screen.queryByText(/25-40K|30-45K/)).toBeNull()
-    expect(screen.getByText(/实现页面、完成联调、处理异常/)).not.toBeNull()
+    expect(screen.getByText(/围绕新用户参与和持续互动/)).not.toBeNull()
 
     await act(async () => {
       fireEvent.touchStart(container.firstElementChild as Element, {
@@ -914,8 +949,8 @@ describe('启动封页', () => {
       await Promise.resolve()
     })
 
-    expect(screen.getByText(/从数据中定位问题，并跟进建议落地/)).not.toBeNull()
-    expect(container.querySelector('[data-job-id="data"]')?.className)
+    expect(screen.getByText(/协助新用户熟悉产品和服务/)).not.toBeNull()
+    expect(container.querySelector('[data-job-id="customer-success-ops"]')?.className)
       .toContain('reffo-landing-onboarding__target-file--selected')
 
     await act(async () => {
@@ -931,7 +966,7 @@ describe('启动封页', () => {
       await Promise.resolve()
     })
 
-    expect(container.querySelector('[data-job-id="operations"]')?.className)
+    expect(container.querySelector('[data-job-id="tourism-events-ops"]')?.className)
       .toContain('reffo-landing-onboarding__target-file--selected')
 
     await act(async () => {
@@ -964,7 +999,7 @@ describe('启动封页', () => {
 
     expect(container.firstElementChild?.className)
       .toContain('reffo-landing-onboarding--queue-folder-closing')
-    expect(container.querySelector('[data-job-id="operations"]')?.className)
+    expect(container.querySelector('[data-job-id="tourism-events-ops"]')?.className)
       .toContain('reffo-landing-onboarding__target-file--selected')
 
     await act(async () => {
@@ -1013,18 +1048,29 @@ describe('启动封页', () => {
   })
 
   test('保留产品岗位描述的基本要求与加分项格式', () => {
-    const productJob = LANDING_PRESET_JOB_DESCRIPTIONS.find(job => job.id === 'product')
+    const productJob = getLandingPresetJobDescriptions('landing-resume-engineer')[0]
     expect(productJob).toBeDefined()
     if (!productJob) return
 
     const content = formatLandingJobDescription(productJob)
-    expect(content).toContain('岗位目标：在资深产品经理指导下')
+    expect(content).toContain('岗位目标：参与协作产品的 Web 功能开发')
     expect(content).toContain('岗位职责：')
     expect(content).toContain('基本要求：')
-    expect(content).toContain('有使用用户反馈或数据发现问题的案例')
-    expect(content).toContain('加分项：有独立完成的小功能需求、原型或上线案例。')
-    expect(content).toContain('仅有分析和运营经历也可讨论，但应说明尚需补足的产品交付能力。')
+    expect(content).toContain('掌握 JavaScript、HTML、CSS 基础')
+    expect(content).toContain('加分项：接触过 Jest 等自动化测试')
     expect(content).not.toMatch(/轻松转岗|25-40K|30-45K/)
+  })
+
+  test('每位预设候选人只读取各自对应的三份岗位', () => {
+    expect(getLandingPresetJobDescriptions('landing-resume-engineer').map(job => job.id)).toEqual([
+      'engineer-software', 'engineer-testing', 'education-implementation',
+    ])
+    expect(getLandingPresetJobDescriptions('landing-resume-data').map(job => job.id)).toEqual([
+      'data-analyst', 'data-product-ops', 'logistics-data-analyst',
+    ])
+    expect(getLandingPresetJobDescriptions('landing-resume-writing').map(job => job.id)).toEqual([
+      'user-ops', 'customer-success-ops', 'tourism-events-ops',
+    ])
   })
 
   test('上传卡片停顿后展示上传说明且不显示额外删除按钮', async () => {
@@ -1043,6 +1089,8 @@ describe('启动封页', () => {
 
   test('上传卡片翻面后等待文件成功才显示箭头和文件夹', async () => {
     mockStorageGetItem.mockResolvedValue(null)
+    let finishRecommendation!: (value: {jobs: LandingJobOption[]}) => void
+    mockRecommendLandingJobs.mockImplementationOnce(() => new Promise(resolve => { finishRecommendation = resolve }))
     mockPickAndParseResumeFile.mockImplementation(async ({onFileSelected, onProgress}) => {
       const file = {
         name: 'resume.pdf',
@@ -1083,9 +1131,14 @@ describe('启动封页', () => {
       fireEvent.click(screen.getByRole('button', {name: '上传简历文件'}))
       await Promise.resolve()
       await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
     })
 
     expect(mockPickAndParseResumeFile).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('正在生成推荐岗位...')).not.toBeNull()
+    await act(async () => { finishRecommendation({jobs: mockRecommendedJobs}) })
     expect(mockSetSourceResume).toHaveBeenCalledWith('# Melvin Kuffour\n\n## Experience')
     expect(mockSetJSON).toHaveBeenCalledWith(
       'reffo.landing.pendingSourceResume',
@@ -1097,6 +1150,13 @@ describe('启动封页', () => {
       }),
     )
     expect(useLandingFlowStore.getState().selectedResume?.parseId).toBe('33333333-3333-4333-8333-333333333333')
+    expect(mockAnalyzeResume).not.toHaveBeenCalled()
+    expect(mockRecommendLandingJobs).toHaveBeenCalledTimes(1)
+    expect(mockRecommendLandingJobs).toHaveBeenCalledWith('# Melvin Kuffour\n\n## Experience', {
+      resumeParseId: '33333333-3333-4333-8333-333333333333',
+    })
+    expect(useLandingFlowStore.getState().recommendationStatus).toBe('ready')
+    expect(useLandingFlowStore.getState().recommendedJobs).toEqual(mockRecommendedJobs)
     expect(mockFeedbackSuccess).toHaveBeenCalledWith('resume.pdf 已上传')
     expect(mockFeedbackError).not.toHaveBeenCalled()
     expect(container.firstElementChild?.classList.contains('reffo-landing-onboarding--queue-detail')).toBe(true)
@@ -1126,6 +1186,19 @@ describe('启动封页', () => {
 
     expect(container.firstElementChild?.className)
       .toContain('reffo-landing-onboarding--queue-selected')
+
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-queue-card-index="2"]') as HTMLElement)
+    })
+    expect(useLandingFlowStore.getState().selectedResume?.source).toBe('preset')
+    expect(useLandingFlowStore.getState().recommendedJobs).toHaveLength(0)
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-queue-card-index="3"]') as HTMLElement)
+    })
+    expect(useLandingFlowStore.getState().selectedResume?.source).toBe('upload')
+    expect(useLandingFlowStore.getState().recommendedJobs).toEqual(mockRecommendedJobs)
+    expect(mockAnalyzeResume).not.toHaveBeenCalled()
+    expect(mockRecommendLandingJobs).toHaveBeenCalledTimes(1)
 
     await swipeSelectedCardDown(container)
 
@@ -1161,12 +1234,80 @@ describe('启动封页', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', {name: '上传简历文件'}))
       await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
     })
 
     await swipeSelectedCardDown(container)
 
     expect(container.firstElementChild?.className)
       .toContain('reffo-landing-onboarding--queue-folder')
+  })
+
+  test('岗位推荐失败时保留上传简历，并可通过再次下滑重试', async () => {
+    mockStorageGetItem.mockResolvedValue(null)
+    mockPickAndParseResumeFile.mockImplementation(async ({onFileSelected}: {onFileSelected?: (file: {
+      name: string
+      path: string
+      size: number
+      extension: string
+      file: File
+    }) => void}) => {
+      const file = {
+        name: 'resume.pdf',
+        path: 'blob:resume',
+        size: 128 * 1024,
+        extension: '.pdf',
+        file: {} as File,
+      }
+      onFileSelected?.(file)
+      return {
+        ...file,
+        parseId: '33333333-3333-4333-8333-333333333333',
+        extractedText: '# Melvin Kuffour\n\n## Experience',
+      }
+    })
+    mockRecommendLandingJobs
+      .mockRejectedValueOnce(new Error('岗位推荐暂不可用'))
+      .mockResolvedValueOnce({
+        recommendation_id: 'recommendation-1',
+        expires_at: '2026-12-02T00:30:00.000Z',
+        jobs: mockRecommendedJobs,
+      })
+
+    const {container} = render(<LandingPage />)
+    await selectUploadQueueCard(container)
+    await swipeSelectedCardDown(container)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', {name: '上传简历文件'}))
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(useLandingFlowStore.getState().selectedResume?.markdown).toBe('# Melvin Kuffour\n\n## Experience')
+    expect(useLandingFlowStore.getState().recommendationStatus).toBe('failed')
+    expect(useLandingFlowStore.getState().recommendedJobs).toEqual([])
+    expect(mockFeedbackError).toHaveBeenCalledWith('岗位推荐暂不可用')
+
+    await swipeSelectedCardDown(container)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockAnalyzeResume).not.toHaveBeenCalled()
+    expect(mockRecommendLandingJobs).toHaveBeenCalledTimes(2)
+    expect(useLandingFlowStore.getState().selectedResume?.markdown).toBe('# Melvin Kuffour\n\n## Experience')
+    expect(useLandingFlowStore.getState().recommendationStatus).toBe('ready')
+    expect(useLandingFlowStore.getState().recommendedJobs).toEqual(mockRecommendedJobs)
+    expect(container.firstElementChild?.className).toContain('reffo-landing-onboarding--queue-folder')
   })
 
   test('第三步点击跳过教程完成引导并进入首页', async () => {
@@ -1216,5 +1357,35 @@ describe('启动封页', () => {
     })
 
     expect(mockReLaunch).toHaveBeenCalledWith(routePaths.home)
+  })
+
+  test('切换预设后迟到的上传岗位预览不会覆盖当前选择', async () => {
+    mockStorageGetItem.mockResolvedValue(null)
+    mockSetJSON.mockReturnValueOnce(new Promise(() => undefined))
+    mockPickAndParseResumeFile.mockImplementation(async ({onFileSelected}) => {
+      const file = {name: 'test.pdf', path: 'blob:test', size: 128, extension: '.pdf', file: {} as File}
+      onFileSelected(file)
+      return {...file, extractedText: '# 测试上传\n维护业务指标与看板'}
+    })
+    let finish!: (result: {jobs: LandingJobOption[]}) => void
+    mockRecommendLandingJobs.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const {container} = render(<LandingPage />)
+    await selectUploadQueueCard(container)
+    await swipeSelectedCardDown(container)
+    await act(async () => { fireEvent.click(screen.getByRole('button', {name: '上传简历文件'})) })
+    expect(mockRecommendLandingJobs).toHaveBeenCalledTimes(1)
+    await act(async () => { fireEvent.click(screen.getByText('返回')) })
+    await act(async () => { jest.advanceTimersByTime(850) })
+    await act(async () => { fireEvent.click(container.querySelector('[data-queue-card-index="2"]') as HTMLElement) })
+    await act(async () => { finish({jobs: mockRecommendedJobs}) })
+    expect(useLandingFlowStore.getState().selectedResume?.source).toBe('preset')
+    expect(useLandingFlowStore.getState().recommendedJobs).toHaveLength(0)
+    expect(mockFeedbackSuccess).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(container.querySelector('[data-queue-card-index="3"]') as HTMLElement) })
+    await swipeSelectedCardDown(container)
+    await swipeSelectedCardDown(container)
+    expect(mockPickAndParseResumeFile).toHaveBeenCalledTimes(1)
+    expect(mockRecommendLandingJobs).toHaveBeenCalledTimes(2)
+    expect(useLandingFlowStore.getState().recommendationStatus).toBe('ready')
   })
 })

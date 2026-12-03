@@ -664,20 +664,20 @@ export default function PageView({
   isCompleting,
   hideLandingHeader = false,
 }: ResultPageViewProps) {
+  const [stageIndex, setStageIndex] = useState(0)
   const editorActiveRef = useRef(false)
   const handleEditingChange = useCallback((active: boolean) => {
     editorActiveRef.current = active
     handleCompletionEditingChange?.(active)
   }, [handleCompletionEditingChange])
   const canLeaveEditor = useCallback(() => {
-    if (!editorActiveRef.current && completionSaveStatus !== 'saving' && completionSaveStatus !== 'failed') return true
+    if (RESULT_STAGES[stageIndex]?.key !== 'resume' || !editorActiveRef.current) return true
     feedback.message('请先保存或取消当前编辑')
     return false
-  }, [completionSaveStatus])
+  }, [stageIndex])
   const handleComplete = async () => { if (canLeaveEditor()) await completeResult() }
   const handleBackHome = () => canLeaveEditor() ? backHome() : Promise.resolve()
   const handleEditHistory = async () => { if (canLeaveEditor()) await editHistory() }
-  const [stageIndex, setStageIndex] = useState(0)
   const [resumeReference, setResumeReference] = useState<ResumeReference>()
 
   useEffect(() => setResumeReference(undefined), [result?.optimized.optimized_resume])

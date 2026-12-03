@@ -1,10 +1,30 @@
 import { describe, expect, test } from 'bun:test'
 import presets from './landing-presets.json'
+import frontendPresets from '../../../frontend/Taro/reffo-taro/src/pages/landing/config/presets.json'
 import { isLandingPresetJobId, resolveLandingPresetJob } from './landing-presets'
 
+const legacyPresetJobIds = ['software', 'data', 'operations', 'product']
+const expectedLandingPresetJobIds = [
+  'engineer-software',
+  'engineer-testing',
+  'education-implementation',
+  'data-analyst',
+  'data-product-ops',
+  'logistics-data-analyst',
+  'user-ops',
+  'customer-success-ops',
+  'tourism-events-ops',
+]
+const expectedJobsByResume = {
+  'landing-resume-engineer': ['engineer-software', 'engineer-testing', 'education-implementation'],
+  'landing-resume-data': ['data-analyst', 'data-product-ops', 'logistics-data-analyst'],
+  'landing-resume-writing': ['user-ops', 'customer-success-ops', 'tourism-events-ops'],
+}
+const frontendLandingJobs = Object.values(frontendPresets.presetJobsByResume).flat()
+
 describe('Landing 预设岗位', () => {
-  test('仅接受四个预设岗位 ID', () => {
-    expect(Object.keys(presets)).toEqual(['software', 'data', 'operations', 'product'])
+  test('接受九个体验岗位 ID 并保留旧岗位 ID 兼容', () => {
+    expect(Object.keys(presets).filter(id => !legacyPresetJobIds.includes(id)).sort()).toEqual([...expectedLandingPresetJobIds].sort())
     for (const id of Object.keys(presets)) {
       expect(isLandingPresetJobId(id)).toBe(true)
     }
@@ -14,7 +34,34 @@ describe('Landing 预设岗位', () => {
     }
   })
 
-  test('四份岗位保留目标、职责、基本要求与加分项', () => {
+  test('前后端九份体验岗位的 ID 和主要字段完全一致', () => {
+    expect(frontendLandingJobs.map(job => job.id).sort()).toEqual([...expectedLandingPresetJobIds].sort())
+    expect(Object.fromEntries(Object.entries(frontendPresets.presetJobsByResume).map(([resumeId, jobs]) => [resumeId, jobs.map(job => job.id)])))
+      .toEqual(expectedJobsByResume)
+
+    for (const frontendJob of frontendLandingJobs) {
+      const backendJob = presets[frontendJob.id as keyof typeof presets]
+      expect({
+        title: backendJob.title,
+        company: backendJob.company,
+        location: backendJob.location,
+        summary: backendJob.summary,
+        responsibilities: backendJob.responsibilities,
+        requirements: backendJob.requirements,
+        bonus: backendJob.bonus,
+      }).toEqual({
+        title: frontendJob.title,
+        company: frontendJob.company,
+        location: frontendJob.location,
+        summary: frontendJob.summary,
+        responsibilities: frontendJob.responsibilities,
+        requirements: frontendJob.requirements,
+        bonus: frontendJob.bonus,
+      })
+    }
+  })
+
+  test('预设岗位保留目标、职责、基本要求与加分项', () => {
     for (const id of Object.keys(presets) as Array<keyof typeof presets>) {
       const job = presets[id]
       const content = resolveLandingPresetJob(id)!

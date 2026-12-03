@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react'
+import {stableJsonStringify} from '@/shared/json-value'
 import {
   applyCompletionCommand,
   beginProtectedRowEdit,
@@ -41,7 +42,7 @@ type PendingCommit = {
   forwardBase?: ResumeCompletionDocument
 }
 
-const sameDocument = (left: ResumeCompletionDocument, right: ResumeCompletionDocument) => JSON.stringify(left) === JSON.stringify(right)
+const sameDocument = (left: ResumeCompletionDocument, right: ResumeCompletionDocument) => stableJsonStringify(left) === stableJsonStringify(right)
 
 export function useResumeCompletionEditor(
   document: ResumeCompletionDocument,
@@ -49,6 +50,7 @@ export function useResumeCompletionEditor(
   onActiveChange?: (active: boolean) => void,
   persistUnchanged = false,
   locked = false,
+  canRetrySyncOutsideEditor = false,
 ) {
   const [active, setActive] = useState<ActiveEditor | null>(null)
   const [saving, setSaving] = useState(false)
@@ -66,6 +68,15 @@ export function useResumeCompletionEditor(
     onActiveChange?.(active !== null || saving)
   }, [active, saving, onActiveChange])
   useEffect(() => () => onActiveChange?.(false), [onActiveChange])
+  useEffect(() => {
+    const cancellation = pendingRef.current
+    if (saving || saveLockRef.current || !canRetrySyncOutsideEditor || cancellation?.operation !== 'cancel'
+      || !sameDocument(document, cancellation.document)) return
+    // 回退已进入页面草稿。由页面保留提交记录并重试同步，退出输入框不等于远端已确认。
+    pendingRef.current = null
+    setActive(null)
+    setError('')
+  }, [document, saving, canRetrySyncOutsideEditor])
 
   const openGap = (gap: GapField) => {
     if (locked) return
@@ -193,8 +204,16 @@ export function useResumeCompletionEditor(
       setSaving(true)
       try {
         const current = currentRef.current
-        if (!sameDocument(current, pending.document) && !sameDocument(current, active.base)) {
-          setError('这份简历已更新，无法撤回旧稿，请刷新后恢复最新内容')
+        if (sameDocument(current, active.base)) {
+          pendingRef.current = null
+          setActive(null)
+          setError('')
+          return
+        }
+        if (!sameDocument(current, pending.document)) {
+          pendingRef.current = null
+          setActive(null)
+          setError('简历版本已更新，已退出编辑，请核对当前内容')
           return
         }
         let cancellation = pending.operation === 'cancel' ? pending : {
@@ -204,12 +223,6 @@ export function useResumeCompletionEditor(
           operation: 'cancel' as const,
         }
         if (pending.operation !== 'cancel' && current.schemaVersion !== 'resume-completion-v1') {
-          if (sameDocument(current, active.base)) {
-            pendingRef.current = null
-            setActive(null)
-            setError('')
-            return
-          }
           if (!pending.forwardOperation || pending.forwardOperation.kind === 'restore' || !pending.forwardBase) {
             setError('无法核对要取消的编辑，请先重试保存')
             return

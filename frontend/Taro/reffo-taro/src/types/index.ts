@@ -14,6 +14,7 @@ export interface ResultSessionContext {
   resumeContent: string;
   jdContent: string;
   presetJdId?: string;
+  recommendationOptionToken?: string;
   jdParseId?: string;
   resumeParseId?: string;
 }

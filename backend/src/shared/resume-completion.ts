@@ -1,5 +1,6 @@
 // 由 shared/sync-resume-completion.mjs 生成，请修改 shared/resume-completion.ts 后重新同步。
 import { resumeTextFingerprint } from './resume-strategy'
+import { stableJsonStringify } from './json-value'
 
 export type FiveElement = 'responsibility' | 'project' | 'problem' | 'solution' | 'result'
 export type GapTemplate = 'problem' | 'research_problem' | 'method' | 'role_detail' | 'project_name' | 'design_deliverable' | 'metric_detail'
@@ -532,7 +533,7 @@ export function applyCompletionCommand(document: ResumeCompletionDocument, comma
   else if (command.type === 'omit') fill = {state: 'omitted'}
   else if (command.type === 'undo' && gap.fill.state === 'omitted' && command.previousFill && validFill(command.previousFill)) fill = command.previousFill
   else return fail(issue('COMPLETION_COMMAND_INVALID', '此修改已失效，请重新编辑。', block.blockId, gap.gapId))
-  if (JSON.stringify(gap.fill) === JSON.stringify(fill)) return {ok: true, document, changed: false}
+  if (stableJsonStringify(gap.fill) === stableJsonStringify(fill)) return {ok: true, document, changed: false}
   if (fill.state === 'empty' || fill.state === 'omitted') {
     const issues = validateOmissionSafety(document, [gap.gapId])
     if (issues.length) return {ok: false, issues}
@@ -714,7 +715,7 @@ export function reconcileProtectedRowEdit(document: ResumeCompletionDocument, se
   if (document.recovery) return fail(issue('COMPLETION_RECOVERY_BLOCKED', '请先恢复原始填写文档。'))
   if (document.documentId !== session.documentId || document.revision !== session.baseRevision) return fail(issue('COMPLETION_REVISION_CONFLICT', '简历已更新，请重新打开这一行。', session.blockId))
   const original = document.blocks.find(block => block.blockId === session.blockId)
-  if (!original || JSON.stringify(original) !== JSON.stringify(session.originalBlock)) return fail(issue('COMPLETION_ROW_BASE_MISMATCH', '行编辑的原始结构已变化，请重新打开。', session.blockId))
+  if (!original || stableJsonStringify(original) !== stableJsonStringify(session.originalBlock)) return fail(issue('COMPLETION_ROW_BASE_MISMATCH', '行编辑的原始结构已变化，请重新打开。', session.blockId))
   const expected = beginProtectedRowEdit(document, session.blockId)?.fields
   if (!expected || !Array.isArray(fields) || fields.length !== expected.length
     || fields.some((field, index) => !record(field) || field.id !== expected[index].id || typeof field.value !== 'string' || field.value.length > MAX_TEXT)) {
@@ -728,9 +729,9 @@ export function reconcileProtectedRowEdit(document: ResumeCompletionDocument, se
   const block = next.blocks.find(item => item.blockId === session.blockId)!
   const update = (segment: ResumeCompletionSegment | ResumeRequiredDetailGap) => {
     if (segment.kind === 'dependent_claim') {
-      const before = JSON.stringify(segment.parts)
+      const before = stableJsonStringify(segment.parts)
       segment.parts.forEach(update)
-      if (before !== JSON.stringify(segment.parts)) delete segment.resolution
+      if (before !== stableJsonStringify(segment.parts)) delete segment.resolution
     } else if (segment.kind === 'text') {
       const value = changes.get(segment.segmentId)
       if (value !== undefined && value !== segment.markdown) {segment.markdown = value; segment.origin = 'user'}
@@ -900,7 +901,7 @@ export function reconcileRowEdit(document: ResumeCompletionDocument, session: Co
   if (document.documentId !== session.documentId || document.revision !== session.baseRevision) return fail(issue('COMPLETION_REVISION_CONFLICT', '简历已更新，请重新打开这一行。', session.blockId))
   const original = document.blocks.find(block => block.blockId === session.blockId)
   if (!original) return fail(issue('COMPLETION_BLOCK_NOT_FOUND', '这一行已变更，请重新选择。', session.blockId))
-  if (JSON.stringify(original) !== JSON.stringify(session.originalBlock)) return fail(issue('COMPLETION_ROW_BASE_MISMATCH', '行编辑的原始结构已变化，请重新打开。', session.blockId))
+  if (stableJsonStringify(original) !== stableJsonStringify(session.originalBlock)) return fail(issue('COMPLETION_ROW_BASE_MISMATCH', '行编辑的原始结构已变化，请重新打开。', session.blockId))
   const claims = original.segments.filter((segment): segment is ResumeDependentClaim => segment.kind === 'dependent_claim')
   if (!claims.length) return reconcilePlainRowEdit(document, session, draft, idFactory)
   if (draft === session.draft) return {ok: true, document, changed: false}
@@ -1010,7 +1011,7 @@ export function replayCompletionOperation(document: ResumeCompletionDocument, op
   if (operation.kind === 'restore') {
     if (!record(operation.operation) || !['gap', 'row', 'row_segments', 'resolve_claim'].includes(String(operation.operation.kind))) return fail(issue('COMPLETION_RESTORE_INVALID', '只能撤回一次明确的编辑操作。'))
     const forward = replayCompletionOperation(operation.previousDocument, operation.operation)
-    if (!forward.ok || JSON.stringify(forward.document) !== JSON.stringify(document)) return fail(issue('COMPLETION_RESTORE_INVALID', '无法核对要撤回的编辑，原稿已保留。'))
+    if (!forward.ok || stableJsonStringify(forward.document) !== stableJsonStringify(document)) return fail(issue('COMPLETION_RESTORE_INVALID', '无法核对要撤回的编辑，原稿已保留。'))
     const next = seal(cloneDocument(operation.previousDocument), document.revision + 1)
     return {ok: true, document: next, changed: true, operation}
   }

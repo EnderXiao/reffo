@@ -204,6 +204,60 @@ describe('ResumeApi', () => {
     };
     const checkpointJdStructure = {...jdStructure, _v5_context: 'matching-token'};
 
+    test('Landing 岗位预览发送简历正文，限定超时与单次请求', async () => {
+      const response = {
+        recommendation_id: 'recommendation-1',
+        expires_at: '2026-12-02T00:30:00.000Z',
+        jobs: [],
+      };
+      mockPost.mockResolvedValue(response);
+
+      await expect(resumeApi.recommendLandingJobs('# 示例简历', {
+        resumeParseId: '33333333-3333-4333-8333-333333333333',
+      })).resolves.toEqual(response);
+      expect(mockPost).toHaveBeenCalledWith('/mvp/landing/recommendations', {
+        resume_markdown: '# 示例简历',
+        resume_parse_id: '33333333-3333-4333-8333-333333333333',
+      }, {timeout: 32000, retry: false});
+    });
+
+    test('没有源简历正文时拒绝请求岗位推荐', async () => {
+      await expect(resumeApi.recommendLandingJobs(' ')).rejects.toThrow('简历正文为空');
+      expect(mockPost).not.toHaveBeenCalled();
+    });
+
+    test('匹配 Landing 动态岗位时发送岗位选项令牌', async () => {
+      mockPost.mockResolvedValue({match_score: 80});
+
+      await resumeApi.matchResume(analysis, {recommendationOptionToken: 'a'.repeat(64)}, {landing: true});
+
+      expect(mockPost).toHaveBeenCalledWith('/mvp/match', expect.objectContaining({
+        recommendation_option_token: 'a'.repeat(64),
+        landing: true,
+      }), expect.any(Object));
+    });
+
+    test('面试建议请求发送 Landing 动态岗位令牌', async () => {
+      mockPost.mockResolvedValue({questions: [], story_recommendations: [], follow_up_questions: []});
+
+      await resumeApi.generateInterviewSuggestions(analysis, {
+        match_score: 80,
+        hard_requirements_match: [],
+        skill_match: {matched_skills: [], missing_skills: [], match_percentage: 80},
+        experience_match: {years_required: 0, years_actual: 0, relevant_experience: [], match_percentage: 80},
+        optimization_suggestions: [],
+      }, {
+        optimized_resume: '# 张三\n具备用户研究和跨团队协作经历。',
+        changes_summary: [],
+        improvement_score: 5,
+      }, {landing: true, recommendationOptionToken: 'a'.repeat(64)});
+
+      expect(mockPost).toHaveBeenCalledWith('/mvp/interview', expect.objectContaining({
+        landing: true,
+        recommendation_option_token: 'a'.repeat(64),
+      }), {timeout: 60000});
+    });
+
     test.each([false, true])('生成结果保留服务端独立填写凭证，landing=%s', async landing => {
       const matching: MatchingResult = {
         match_score: 80, hard_requirements_match: [],
@@ -438,7 +492,10 @@ describe('ResumeApi', () => {
         improvement_score: 7,
       });
 
-      const generated = await resumeApi.generateOptimizedResume(analysis, matching);
+      const generated = await resumeApi.generateOptimizedResume(analysis, matching, {
+        landing: true,
+        recommendationOptionToken: 'a'.repeat(64),
+      });
       expect(generated.strategy_review).toEqual(review);
       expect(generated.completion_document).toEqual(createPlainCompletionDocument(markdown));
       expect(generated).not.toHaveProperty('completion_context');
@@ -456,6 +513,8 @@ describe('ResumeApi', () => {
             optimization_strategy_details: matching.optimization_strategy_details,
             jd_structure: jdStructure,
           }),
+          landing: true,
+          recommendation_option_token: 'a'.repeat(64),
         },
         {timeout: 90000, header: {'X-Reffo-Completion-Schema': 'resume-completion-v4'}},
       );

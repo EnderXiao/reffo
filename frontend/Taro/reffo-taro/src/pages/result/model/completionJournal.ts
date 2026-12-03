@@ -1,5 +1,6 @@
 import {findGap, replayCompletionOperation, serializeDraft, validateCompletionDocument, type CompletionEditJournal, type CompletionForwardOperation, type CompletionOperation, type ResumeCompletionDocument} from '@/shared/resume-completion'
 import type {OptimizedResume} from '@/types'
+import {stableJsonStringify} from '@/shared/json-value'
 
 export function appendCompletionEdits(
   current: OptimizedResume,
@@ -9,7 +10,7 @@ export function appendCompletionEdits(
   if (next.schemaVersion === 'resume-completion-v1') return current.completion_edit
   const base = current.completion_document
   if (!base || base.documentId !== next.documentId) throw new Error('原始填写结构不可用，请重新打开简历')
-  if (JSON.stringify(base) === JSON.stringify(next)) return current.completion_edit
+  if (stableJsonStringify(base) === stableJsonStringify(next)) return current.completion_edit
   const operations = Array.isArray(operation) ? operation : operation ? [operation] : []
   if (!operations.length) throw new Error('缺少本次填写操作，请重新打开编辑后保存')
   let replayed = base
@@ -18,7 +19,7 @@ export function appendCompletionEdits(
     if (!replay.ok) throw new Error(replay.issues[0]?.message || '填写操作无法核对')
     replayed = replay.document
   }
-  if (JSON.stringify(replayed) !== JSON.stringify(next)) throw new Error('填写操作与简历不一致，请重新打开编辑')
+  if (stableJsonStringify(replayed) !== stableJsonStringify(next)) throw new Error('填写操作与简历不一致，请重新打开编辑')
   const journal = current.completion_edit
   if (journal && journal.documentId !== next.documentId) throw new Error('填写记录属于另一份简历，请重新打开')
   return {documentId: next.documentId, baseRevision: journal?.baseRevision ?? base.revision,
@@ -31,7 +32,7 @@ export function acknowledgeCompletionEdits(current: OptimizedResume, submitted: 
   const acknowledged = submitted.completion_edit
   if (!pending || !acknowledged || pending.documentId !== acknowledged.documentId
     || pending.baseRevision !== acknowledged.baseRevision
-    || JSON.stringify(pending.operations.slice(0, acknowledged.operations.length)) !== JSON.stringify(acknowledged.operations)) return current
+    || stableJsonStringify(pending.operations.slice(0, acknowledged.operations.length)) !== stableJsonStringify(acknowledged.operations)) return current
   const remaining = pending.operations.slice(acknowledged.operations.length)
   const {completion_edit: _journal, ...rest} = current
   return remaining.length ? {...rest, completion_edit: {documentId: pending.documentId,
@@ -58,15 +59,15 @@ export function rebaseCompletionEdits(
     if (!result.ok) throw conflict()
     checked = result.document
   }
-  if (JSON.stringify(checked) !== JSON.stringify(target)) throw conflict()
+  if (stableJsonStringify(checked) !== stableJsonStringify(target)) throw conflict()
 
-  const structure = (value: unknown): string => JSON.stringify(value, (key, item) => key === 'fill' ? undefined : item)
+  const structure = (value: unknown): string => stableJsonStringify(JSON.parse(JSON.stringify(value, (key, item) => key === 'fill' ? undefined : item)))
   const containingBlock = (document: ResumeCompletionDocument, gapId: string) => document.blocks.find(block => block.segments.some(segment =>
     segment.kind === 'optional_gap_clause' || segment.kind === 'identity_gap' ? segment.gapId === gapId : segment.kind === 'dependent_claim'
       && segment.parts.some(part => part.kind === 'required_detail_gap' && part.gapId === gapId)))
   function forward(operation: CompletionForwardOperation, original: ResumeCompletionDocument, next: ResumeCompletionDocument): CompletionForwardOperation {
     if (operation.kind === 'resolve_claim') {
-      const claimState = (document: ResumeCompletionDocument) => JSON.stringify({claim: document.blocks.flatMap(b => b.segments)
+      const claimState = (document: ResumeCompletionDocument) => stableJsonStringify({claim: document.blocks.flatMap(b => b.segments)
         .find(s => s.kind === 'dependent_claim' && s.claimId === operation.claimId), lineage: document.claimLineage?.find(s => s.claimId === operation.claimId)})
       if (claimState(original) !== claimState(next)) throw conflict()
       return {...operation, documentId: next.documentId, baseRevision: next.revision}
@@ -74,7 +75,7 @@ export function rebaseCompletionEdits(
     if (operation.kind === 'row' || operation.kind === 'row_segments') {
       const before = original.blocks.find(block => block.blockId === operation.blockId)
       const after = next.blocks.find(block => block.blockId === operation.blockId)
-      if (!before || JSON.stringify(before) !== JSON.stringify(after)) throw conflict()
+      if (!before || stableJsonStringify(before) !== stableJsonStringify(after)) throw conflict()
       return {...operation, documentId: next.documentId, baseRevision: next.revision}
     }
     const before = containingBlock(original, operation.command.gapId)
@@ -102,7 +103,7 @@ export function rebaseCompletionEdits(
       if (!previousDocument) throw conflict()
       const mappedForward = forward(operation.operation, operation.previousDocument, previousDocument)
       const replayed = replayCompletionOperation(previousDocument, mappedForward)
-      if (!replayed.ok || JSON.stringify(replayed.document) !== JSON.stringify(next)) throw conflict()
+      if (!replayed.ok || stableJsonStringify(replayed.document) !== stableJsonStringify(next)) throw conflict()
       rebased = {kind: 'restore', documentId: next.documentId, baseRevision: next.revision, previousDocument, operation: mappedForward}
     } else rebased = forward(operation, original, next)
     const result = replayCompletionOperation(next, rebased)

@@ -1,4 +1,5 @@
 import { resumeTextFingerprint } from './resume-strategy'
+import { stableJsonStringify } from './json-value'
 import { collectGaps, renderCompletionSegment, serializeDraft, type ResumeCompletionDocument } from './resume-completion'
 
 export type OptimizationOperation = 'retain_identity' | 'preserve_fact' | 'express_supported_aspect' | 'use_source_answer'
@@ -123,14 +124,8 @@ export interface ResumeDeliveryState {
   gates: Array<{ gate: 'fact' | 'structure_identity' | 'supplement' | 'content_actions' | 'safe_omission' | 'pdf'; state: 'pass' | 'warning' | 'block' | 'not_run'; reasons: string[] }>
 }
 
-function stableValue(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableValue).join(',')}]`
-  if (value && typeof value === 'object') return `{${Object.keys(value).sort().filter(key => (value as Record<string, unknown>)[key] !== undefined)
-    .map(key => `${JSON.stringify(key)}:${stableValue((value as Record<string, unknown>)[key])}`).join(',')}}`
-  return JSON.stringify(value) ?? 'null'
-}
 /** Content identity only. Authorization always comes from the server-owned baseline. */
-export const actionContentDigest = (value: unknown): string => resumeTextFingerprint(stableValue(value)).replace('text-v1:', 'action-v1:')
+export const actionContentDigest = (value: unknown): string => resumeTextFingerprint(stableJsonStringify(value)).replace('text-v1:', 'action-v1:')
 
 export function freezeActionPlan(input: Omit<ResumeActionPlan, 'version' | 'baseDigest'>): ResumeActionPlan {
   const plan = {version: 'resume-action-plan-v1' as const, ...JSON.parse(JSON.stringify(input))}

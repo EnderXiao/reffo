@@ -290,9 +290,11 @@ export class ApiClient {
   async post<T = unknown>(
     url: string,
     data?: unknown,
-    config?: Omit<RequestConfig, 'url' | 'method' | 'data'>,
+    config?: Omit<RequestConfig, 'url' | 'method' | 'data'> & {retry?: false},
   ): Promise<T> {
-    return this.executeWithRetry(() => this.send<T>({...config, url, method: 'POST', data} as RequestConfig) as Promise<T>);
+    const {retry: retryRequest, ...transport} = config ?? {};
+    const send = () => this.send<T>({...transport, url, method: 'POST', data} as RequestConfig) as Promise<T>;
+    return retryRequest === false ? send() : this.executeWithRetry(send);
   }
 
   /**

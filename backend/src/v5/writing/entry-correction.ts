@@ -6,7 +6,7 @@ import { SupportedWritingError } from './compiler'
 import { entryWritingOutputSchema, entryWritingPayload, type EntryBrief, type EntryWritingPlan, type WrittenEntry } from './entries'
 import { EntrySetValidationError, inspectEntrySet } from './entry-set'
 import {repairCoverageLedger} from './detail-ledger'
-import {projectFactSegments} from './entry-skeleton'
+import {projectFactSegments, segmentEvidenceIds} from './entry-skeleton'
 import {writingNumbers} from './facts'
 
 const EDITORIAL_LEAK = 'WRITER_EDITORIAL_LEAK'
@@ -153,6 +153,20 @@ function mergeCorrectedEntry(original: WrittenEntry, replacement: WrittenEntry, 
       const segments = local.every(issue => issue.segmentIndex !== undefined && issue.paragraphIndices.length === 1)
         ? new Set(local.map(issue => issue.segmentIndex!)) : undefined
       return patchEditorialParagraph(paragraph, replacement.paragraphs[index], segments)
+    })}
+  }
+  if (issues.length && issues.every(issue => issue.code === 'WRITER_EVIDENCE_INVALID'
+    && issue.paragraphIndices.length === 1 && issue.segmentIndex !== undefined)) {
+    if (replacement.paragraphs.length !== original.paragraphs.length) return original
+    return {...original, paragraphs: original.paragraphs.map((paragraph, index) => {
+      const local = issues.filter(issue => issue.paragraphIndices.includes(index))
+      if (!local.length) return paragraph
+      const next = replacement.paragraphs[index].segments
+      if (!paragraph.segments || !next || paragraph.segments.length !== next.length) return paragraph
+      const affected = new Set(local.map(issue => issue.segmentIndex))
+      const segments = paragraph.segments.map((segment, segmentIndex) => affected.has(segmentIndex)
+        && segment.kind === 'fact' && next[segmentIndex].kind === 'fact' ? next[segmentIndex] : segment)
+      return {...paragraph, segments, text: projectFactSegments(segments), evidenceIds: segmentEvidenceIds(segments)}
     })}
   }
   const gapIssue = (code: string) => /GAP|DETAIL|COVERAGE|UNCERTAINTY|DEPENDENT|SEGMENT|PROJECTION/u.test(code)

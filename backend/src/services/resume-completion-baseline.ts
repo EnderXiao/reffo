@@ -1,9 +1,9 @@
-import {V5CheckpointRepository} from '@/repositories/v5-checkpoint-repository'
+import {V5CheckpointError, V5CheckpointRepository} from '@/repositories/v5-checkpoint-repository'
 import {singleStepFingerprint} from '@/v5/single-step-fingerprint'
 import {hasLinkedCompletion, isCompletionV4, validateCompletionDocument, type ResumeCompletionDocument} from '@/shared/resume-completion'
 import {validateActionPlan} from '@/shared/resume-actions'
-import type {SaveResumeHistoryInput} from '@/types'
-import {ResumeCompletionSnapshotError} from './resume-completion-snapshot'
+import type {ResumeHistoryRecord, SaveResumeHistoryInput} from '@/types'
+import {canSeedPartialHistory, completionDocumentFromSnapshot, ResumeCompletionSnapshotError} from './resume-completion-snapshot'
 
 export const COMPLETION_BASELINE_PROTOCOL = 'resume-edit-baseline-v4'
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -46,4 +46,30 @@ export async function loadCompletionBaselineBundle(owner: string, processResult:
 }
 export async function loadCompletionBaseline(owner: string, processResult: unknown) {
   return (await loadCompletionBaselineBundle(owner, processResult)).document
+}
+
+/** A partial job history can receive its first document after single-step generation succeeds. */
+export async function firstHistoryCompletionBaseline(owner: string, processResult: unknown, existing: ResumeHistoryRecord | null) {
+  if (existing && !canSeedPartialHistory(existing)) return
+  const target = completionDocumentFromSnapshot(processResult)
+  if (!target || target.schemaVersion === 'resume-completion-v1') return
+  if (!existing) return loadCompletionBaselineBundle(owner, processResult)
+
+  // Read the matching capability from the persisted history so a client cannot attach another job's result.
+  const matching = object(object(existing.process_result)?.matching)
+  const token = object(matching?.jd_structure)?._v5_context
+  if (typeof token === 'string') {
+    try {
+      const row = await new V5CheckpointRepository('v5-stage-checkpoint-v1').load(token, owner)
+      const payload = object(row.payload)
+      if (payload?.kind === 'matching' && payload.completionContext) {
+        return await loadCompletionBaselineBundle(owner, {optimized: {
+          completion_document: target, completion_context: payload.completionContext,
+        }})
+      }
+    } catch (error) {
+      if (!(error instanceof V5CheckpointError || error instanceof ResumeCompletionSnapshotError)) throw error
+    }
+  }
+  throw new ResumeCompletionSnapshotError('RESUME_COMPLETION_MISMATCH', '未找到与这条历史匹配的服务端生成基准，请保留本地编辑后重新核对')
 }

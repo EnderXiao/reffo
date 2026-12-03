@@ -5,7 +5,7 @@ import {COMPLETION_TEMPLATES, createCompletionDocument, findGap, prepareResumeEx
   serializeDraft, type CompletionOperation, type ResumeCompletionDocument, type ResumeDependentClaim,
   type ResumeRequiredDetailGap} from '@/shared/resume-completion'
 import {ResumePanel} from '../components/ResumePanel.h5'
-import {completionResult} from './completionFixture'
+import {completionResult, reorderJsonKeys} from './completionFixture'
 
 function fixture() {
   const templates = ['metric_definition', 'metric_period', 'metric_population'] as const
@@ -30,7 +30,7 @@ function Harness({initial = fixture(), commit = async () => undefined, onDocumen
     prepareDownload={async () => ({historyId: 'saved', documentId: result.optimized.completion_document!.documentId, revision: result.optimized.completion_document!.revision})}
     onOptimizedResumeChange={async () => undefined}
     onCompletionDocumentChange={async (document, _baseRevision, _baseMarkdown, operation) => {
-      setResult(current => ({...current, optimized: {...current.optimized, completion_document: document, optimized_resume: serializeDraft(document)}}))
+      setResult(current => ({...current, optimized: {...current.optimized, completion_document: reorderJsonKeys(document), optimized_resume: serializeDraft(document)}}))
       onDocument?.({document, operations: operation ? Array.isArray(operation) ? operation : [operation] : []})
       await commit()
     }} />
@@ -176,6 +176,41 @@ describe('相契简历 v2 关联结果原位编辑', () => {
     expect(submissions[1]).toEqual(submissions[2])
     replay(replay(initial, submissions[0]), submissions[2])
     expect(findGap(submissions[2].document, 'gap-0')?.fill).toEqual({state: 'empty'})
+  })
+
+  test('姓名保存被拒后取消会还原当前字段并关闭输入，页面可重试同步还原后的草稿', async () => {
+    const initial = createCompletionDocument({schemaVersion: 'resume-completion-v4', documentId: 'name-edit', blocks: [
+      {blockId: 'name', kind: 'heading1', prefix: '# ', segments: [{kind: 'text', segmentId: 'name-text', markdown: '原姓名', origin: 'generated'}]},
+      {blockId: 'skills', kind: 'paragraph', prefix: '', segments: [{kind: 'text', segmentId: 'skill-text', markdown: '已修改的技能', origin: 'user'}]},
+    ]})
+    const submissions: Submission[] = []
+    const retry = jest.fn()
+    function FailedSync() {
+      const [document, setDocument] = useState(initial)
+      const [failed, setFailed] = useState(false)
+      return <ResumePanel result={completionResult(document)} companyName='' positionName=''
+        onOptimizedResumeChange={async () => undefined} saveStatus={failed ? 'failed' : 'idle'}
+        retryCompletionSave={async () => { retry(document); setFailed(false) }}
+        onCompletionDocumentChange={async (next, _revision, _markdown, operation) => {
+          setDocument(reorderJsonKeys(next))
+          submissions.push({document: next, operations: Array.isArray(operation) ? operation : operation ? [operation] : []})
+          setFailed(true)
+          throw new Error('未找到服务端生成基准，请恢复生成记录后保存')
+        }} />
+    }
+    render(<FailedSync />)
+    fireEvent.click(screen.getByRole('button', {name: '修改第 1 行'}))
+    fireEvent.change(screen.getByRole('textbox'), {target: {value: '123'}})
+    fireEvent.click(screen.getByRole('button', {name: '保存整行'}))
+    await screen.findByText(/未保存，可重试.*未找到服务端生成基准/)
+    fireEvent.click(screen.getByRole('button', {name: '取消'}))
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
+    expect(screen.getByText('原姓名')).toBeTruthy()
+    expect(screen.getByText('已修改的技能')).toBeTruthy()
+    const restored = replay(replay(initial, submissions[0]), submissions[1])
+    expect(restored.blocks).toEqual(initial.blocks)
+    fireEvent.click(screen.getByRole('button', {name: '重试同步'}))
+    expect(retry).toHaveBeenCalledWith(restored)
   })
 
   test('以当前保存版本请求 PDF，保留在线草稿和已填口径', async () => {
