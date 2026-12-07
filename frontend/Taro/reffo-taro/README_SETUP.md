@@ -48,6 +48,18 @@ pnpm android
 
 ## 当前目录约定
 
+## H5 合规链接配置
+
+H5 登录页和游客可访问的个人中心内容页会显示隐私政策与用户协议入口。正式发布时通过构建环境注入两个 HTTPS 地址：
+
+```bash
+REFFO_PRIVACY_POLICY_URL=https://example.com/privacy \
+REFFO_TERMS_URL=https://example.com/terms \
+pnpm build:h5:prod
+```
+
+地址为空、非 HTTPS 或包含账号密码时，页面会继续展示工作草案并明确标记“正式文本尚未发布”，不会把仓库中的待审核文档当作已生效协议。发布前请先补齐运营主体、联系方式、第三方处理方、保存期限和权利请求渠道，再配置正式地址。
+
 页面目录统一采用同一模式：
 
 ```text

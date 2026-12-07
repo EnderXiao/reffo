@@ -3,7 +3,6 @@ import {RequestError} from '@/utils/httpTransport';
 import {createTraceId} from '@/utils/trace-id';
 import type {RequestConfig, Response} from '@/utils/httpTransport';
 import {retry, type RetryOptions} from '@/utils/retry';
-import {redactSensitiveData} from '@/utils/redact';
 import {getClientErrorMessage} from '@/utils/client-error';
 
 /**
@@ -42,7 +41,7 @@ export interface ApiConfig {
 
 type ReffoEnv = 'local' | 'nonprod' | 'prod';
 
-export {redactSensitiveData};
+export {redactSensitiveData} from '@/utils/redact';
 
 function getApiErrorPayload(data: unknown) {
   if (!data || typeof data !== 'object' || !('success' in data)) return null
@@ -114,7 +113,7 @@ export class ApiClient {
   constructor(config: ApiConfig) {
     this.baseURL = config.baseURL;
     this.timeout = config.timeout || 30000;
-    this.enableLog = config.enableLog !== false;
+    this.enableLog = config.enableLog ?? process.env.NODE_ENV !== 'production';
 
     // 配置重试机制
     // 默认启用重试，使用标准配置
@@ -153,8 +152,7 @@ export class ApiClient {
     if (this.enableLog) {
       console.log('[API Request]', {
         method: requestConfig.method || 'GET',
-        url: requestConfig.url,
-        data: redactSensitiveData(requestConfig.data),
+        traceId: requestConfig.header?.['X-Request-Id'],
         timestamp: new Date().toISOString(),
       })
     }
@@ -163,9 +161,9 @@ export class ApiClient {
       const response = await this.adapter.request<ApiResponse<T> | T>(requestConfig)
       if (this.enableLog) {
         console.log('[API Response]', {
-          url: requestConfig.url,
           statusCode: response.statusCode,
           success: response.success,
+          traceId: requestConfig.header?.['X-Request-Id'],
           timestamp: new Date().toISOString(),
         })
       }
@@ -195,9 +193,7 @@ export class ApiClient {
       if (this.enableLog && requestError instanceof RequestError) {
         console.error('[API Error]', {
           code: requestError.code,
-          message: requestError.message,
           statusCode: requestError.statusCode,
-          details: requestError.response,
           traceId: requestConfig.header?.['X-Request-Id'],
           timestamp: new Date().toISOString(),
         })

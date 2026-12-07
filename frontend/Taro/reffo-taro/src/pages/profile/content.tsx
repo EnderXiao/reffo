@@ -1,4 +1,4 @@
-import Taro, {useLoad} from '@tarojs/taro'
+import Taro, {useLoad, useRouter} from '@tarojs/taro'
 import {Image, Text, View} from '@tarojs/components'
 import {useCallback, useEffect, useState} from 'react'
 import BACK_ICON from '@/assets/common/refo-back.svg'
@@ -10,6 +10,9 @@ import {feedback} from '@/utils/feedback'
 import {routePaths, useRouteTransition} from '@/shared/routing'
 import {track} from '@/utils/analytics'
 import {appReleaseDate, appVersion} from '@/config/version'
+import {privacyMarkdown, termsMarkdown} from '@/content/compliance.generated'
+import {parseComplianceMarkdown} from './utils/complianceMarkdown'
+import {getPublishedComplianceUrl, isComplianceDraft} from './utils/complianceLinks'
 import ProfileAvatar from './components/ProfileAvatar'
 import './content.scss'
 
@@ -33,13 +36,59 @@ const titles: Record<ContentView, string> = {
 }
 
 const PROCESSING_ITEMS = [
-  'Reffo 会将源简历和岗位描述发送给 AI 服务进行分析和生成。',
-  '数据用于完成当前简历优化任务。',
-  '展示当前实际使用的数据保存策略和第三方处理方。',
-  '明确哪些内容保存在本机，哪些内容同步到服务端。',
-  '明确用户删除数据后各位置的处理方式。',
-  '提供隐私政策全文入口。',
+  '上传 PDF 简历时，文件会发送给 Reffo 后端和当前配置的文件解析服务提取文字。',
+  '开始 AI 优化后，简历文字、岗位描述及生成内容会发送给 Reffo 后端和当前配置的大模型服务，用于完成本次任务。',
+  '登录后保存的源简历和生成历史会同步到账号关联的服务端存储；未登录体验使用本机临时保存。',
+  '请只提交完成求职优化所需的信息，并在提交他人信息前取得对方授权。',
 ]
+
+function complianceContent(view: 'privacy' | 'terms') {
+  const markdown = view === 'privacy' ? privacyMarkdown : termsMarkdown
+  return {markdown, hasUnfilledDisclosure: isComplianceDraft(markdown)}
+}
+
+function ComplianceNotice({view}: {view: 'privacy' | 'terms'}) {
+  const {markdown, hasUnfilledDisclosure} = complianceContent(view)
+  const publishedUrl = getPublishedComplianceUrl(view)
+  const blocks = parseComplianceMarkdown(markdown)
+
+  return (
+    <View className='profile-compliance'>
+      {hasUnfilledDisclosure || !publishedUrl ? (
+        <View className='profile-compliance__status'>
+          <Text className='profile-compliance__status-title'>正式文本尚未发布</Text>
+          <Text className='profile-compliance__status-copy'>
+            下方为待审核的工作草案，包含尚未确认的信息，不构成已生效的用户协议或隐私政策。正式发布前请联系产品运营方确认完整信息。
+          </Text>
+        </View>
+      ) : null}
+      {publishedUrl && !hasUnfilledDisclosure ? (
+        <Text className='profile-compliance__published-link' onClick={() => openExternalLink(publishedUrl)}>
+          打开已发布的{view === 'privacy' ? '隐私政策' : '用户协议'}
+        </Text>
+      ) : null}
+      {blocks.map((block, index) => (
+        <View key={`${block.type}-${index}`} className={`profile-compliance__block profile-compliance__block--${block.type}`}>
+          {block.type === 'li' ? <Text className='profile-compliance__marker'>{block.marker}</Text> : null}
+          <Text className='profile-compliance__text'>
+            {block.type === 'li' ? block.content.map(item => item.text).join('') : block.type === 'table' ? '' : block.content.map(item => item.text).join('')}
+          </Text>
+          {block.type === 'table' ? (
+            <View className='profile-compliance__table'>
+              {[block.headers, ...block.rows].map((row, rowIndex) => (
+                <View key={rowIndex} className='profile-compliance__table-row'>
+                  {row.map((cell, cellIndex) => (
+                    <Text key={cellIndex} className='profile-compliance__table-cell'>{cell.map(item => item.text).join('')}</Text>
+                  ))}
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      ))}
+    </View>
+  )
+}
 
 function openExternalLink(href: string) {
   if (process.env.TARO_ENV === 'h5') {
@@ -119,10 +168,12 @@ export default function ProfileContentPage() {
   const authInitialized = useAuthStore(state => state.initialized)
   const storedHistoryCount = useHistoryStore(state => state.historySummaries.length)
   const clearHistories = useHistoryStore(state => state.clearHistories)
+  const router = useRouter()
+  const routeView = router.params.view as ContentView | undefined
   const isMockMode = process.env.NODE_ENV === 'development' && typeof window !== 'undefined' && window.location.href.includes('mock=1')
   const session = isMockMode ? MOCK_SESSION : authSession
   const historyCount = isMockMode ? 5 : storedHistoryCount
-  const [view, setView] = useState<ContentView>('account')
+  const [view, setView] = useState<ContentView>(() => routeView && routeView in titles ? routeView : 'account')
   const [quota, setQuota] = useState<ResumeQuota | null>(isMockMode ? MOCK_QUOTA : null)
   const [cacheSize, setCacheSize] = useState(isMockMode ? MOCK_CACHE_BYTES : 0)
   const [busy, setBusy] = useState(false)
@@ -146,8 +197,9 @@ export default function ProfileContentPage() {
 
   useEffect(() => {
     if (isMockMode) return
+    if (view === 'privacy' || view === 'terms') return
     if (authInitialized && !session) void route.replace(routePaths.auth)
-  }, [authInitialized, isMockMode, route, session])
+  }, [authInitialized, isMockMode, route, session, view])
 
   useEffect(() => {
     if (!session || isMockMode) return
@@ -212,7 +264,8 @@ export default function ProfileContentPage() {
     })
   }
 
-  if (!session || (!isMockMode && !authInitialized)) return null
+  const isPublicComplianceView = view === 'privacy' || view === 'terms'
+  if ((!session && !isPublicComplianceView) || (!isMockMode && !authInitialized && !isPublicComplianceView)) return null
 
   return (
     <View className='reffo-profile-content'>
@@ -266,7 +319,7 @@ export default function ProfileContentPage() {
           </View>
         ) : null}
 
-        {view === 'privacy' || view === 'terms' ? <ProcessingNotice /> : null}
+        {view === 'privacy' || view === 'terms' ? <ComplianceNotice view={view} /> : null}
 
         {view === 'github' ? (
           <View className='profile-github'>

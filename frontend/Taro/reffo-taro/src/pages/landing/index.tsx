@@ -73,6 +73,21 @@ const ONBOARDING_QUEUE_DRAG_ACTIVATE_PX = 8
 const ONBOARDING_QUEUE_DRAG_DIRECTION_RATIO = 1.18
 const ONBOARDING_QUEUE_DRAG_PROGRESS_PER_PX = 1 / 118
 const ONBOARDING_QUEUE_SELECT_SWIPE_THRESHOLD = 48
+
+function confirmResumeProcessing(): Promise<boolean> {
+  return new Promise(resolve => {
+    feedback.modal({
+      title: '简历文件处理说明',
+      content: '选择 PDF 后，文件会发送到 Reffo 后端和当前配置的文件解析服务提取文字。开始优化后，简历文字和岗位描述会发送给 Reffo 后端及当前配置的大模型服务。游客使用时，生成过程数据暂存在本机。请只提交完成求职优化所需的信息。',
+      confirmText: '继续上传',
+      cancelText: '暂不上传',
+      tone: 'guide',
+      onConfirm: () => resolve(true),
+      onCancel: () => resolve(false),
+      onClose: () => resolve(false),
+    })
+  })
+}
 const ONBOARDING_QUEUE_SNAP_LANE_INDEX = 3
 const ONBOARDING_QUEUE_INERTIA_MS = 420
 const ONBOARDING_QUEUE_SNAP_MS = 520
@@ -1247,6 +1262,9 @@ export default function LandingPage() {
     ) {
       return
     }
+
+    const acknowledged = await confirmResumeProcessing()
+    if (!acknowledged) return
 
     const requestId = queueUploadRequestRef.current + 1
     queueUploadRequestRef.current = requestId
@@ -2653,7 +2671,7 @@ export default function LandingPage() {
           <View className='reffo-landing-onboarding__queue-guidance'>
             <Text>
               {isSelectedUploadCard
-                ? '已经准备好了简历？可以上传自己的简历以开始。'
+                ? '上传前请确认：简历会发送到 Reffo 后端和文件解析服务，仅用于本次优化。'
                 : '简历还没准备好？可以选择一位虚构的求职者以开始。'}
             </Text>
           </View>
@@ -2666,7 +2684,7 @@ export default function LandingPage() {
               {selectedQueueDetailMode === 'upload'
                 ? recommendationStatus === 'failed'
                   ? '已保留上传的简历，下滑即可重新生成岗位。'
-                  : '上传的信息越详细，reffo 就能为您生成一份与目标职位越契合的简历。'
+                  : '请只提交完成优化所需的信息，上传内容会用于简历解析和本次岗位匹配。'
                 : '选中求职者后，恭喜你现在已经准备好进入下一步！'}
             </Text>
           </View>

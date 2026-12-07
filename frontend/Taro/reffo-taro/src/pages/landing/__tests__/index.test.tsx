@@ -59,6 +59,7 @@ jest.mock('@/utils/feedback', () => ({
   feedback: {
     success: jest.fn(),
     error: jest.fn(),
+  modal: jest.fn(),
   },
 }))
 
@@ -134,6 +135,7 @@ const mockSetSourceResume = resumeWorkspaceActions.setSourceResume as jest.Mock
 const mockUseSourceResumeStoreGetState = useSourceResumeStore.getState as jest.Mock
 const mockFeedbackSuccess = feedback.success as jest.Mock
 const mockFeedbackError = feedback.error as jest.Mock
+const mockFeedbackModal = feedback.modal as jest.Mock
 const mockPickAndParseResumeFile = pickAndParseResumeFile as jest.Mock
 const mockReLaunch = navigation.reLaunch as jest.Mock
 const mockStorageGetItem = storage.getItem as jest.Mock
@@ -229,6 +231,7 @@ describe('启动封页', () => {
   const loadLatestSourceSummary = jest.fn()
   beforeEach(() => {
     jest.clearAllMocks()
+    mockFeedbackModal.mockImplementation((options: {onConfirm?: () => void}) => options.onConfirm?.())
     jest.useFakeTimers()
     useLandingFlowStore.getState().clear()
     window.history.pushState({}, '', '/')
@@ -1083,8 +1086,29 @@ describe('启动封页', () => {
 
     expect(selectedUploadCard?.className)
       .toContain('reffo-landing-onboarding__card--queue-selected-source')
-    expect(screen.getByText('已经准备好了简历？可以上传自己的简历以开始。')).not.toBeNull()
+    expect(screen.getByText('上传前请确认：简历会发送到 Reffo 后端和文件解析服务，仅用于本次优化。')).not.toBeNull()
     expect(screen.queryByRole('button', {name: '删除上传简历卡片'})).toBeNull()
+  })
+
+  test('上传简历前展示数据处理说明，取消后不选择文件', async () => {
+    mockStorageGetItem.mockResolvedValue(null)
+    mockFeedbackModal.mockImplementation((options: {onCancel?: () => void}) => options.onCancel?.())
+
+    const {container} = render(<LandingPage />)
+    await selectUploadQueueCard(container)
+    await swipeSelectedCardDown(container)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', {name: '上传简历文件'}))
+      await Promise.resolve()
+    })
+
+    expect(mockFeedbackModal).toHaveBeenCalledWith(expect.objectContaining({
+      title: '简历文件处理说明',
+      confirmText: '继续上传',
+      cancelText: '暂不上传',
+    }))
+    expect(mockPickAndParseResumeFile).not.toHaveBeenCalled()
   })
 
   test('上传卡片翻面后等待文件成功才显示箭头和文件夹', async () => {
@@ -1114,7 +1138,7 @@ describe('启动封页', () => {
 
     expect(container.firstElementChild?.className)
       .toContain('reffo-landing-onboarding--queue-detail-upload')
-    expect(screen.getByText('上传的信息越详细，reffo 就能为您生成一份与目标职位越契合的简历。'))
+    expect(screen.getByText('请只提交完成优化所需的信息，上传内容会用于简历解析和本次岗位匹配。'))
       .not.toBeNull()
     expect(screen.getByText('上传文件以下一步')).not.toBeNull()
     expect(container.querySelector('.reffo-landing-onboarding__detail-card-arrow')).toBeNull()

@@ -25,8 +25,15 @@ import {historyDocumentRef, ResumeHistoryCommitError} from '@/services/resume-hi
 import {saveCompletionBaseline} from '@/services/resume-completion-baseline'
 import {persistInputParseTrace} from '@/services/generation-input-trace'
 import {LandingRecommendationError} from '@/services/landing-recommendation'
+import {dashboardRouter} from '@/auth/dashboard-guard'
 
 const parseReferences = {resume_parse_id: t.Optional(t.String({format: 'uuid'})), jd_parse_id: t.Optional(t.String({format: 'uuid'}))}
+function isLegacyHarnessRequest(path: string) {
+  return path === '/api/v1/mvp/dashboard'
+    || path === '/api/v1/mvp/regression-dataset'
+    || path.startsWith('/api/v1/mvp/runs/')
+}
+
 async function traceSingleInput(body: {resume_parse_id?: string; jd_parse_id?: string}, stage: string, runId: unknown) {
   await persistInputParseTrace({requestId: typeof runId === 'string' ? runId : '', resumeParseId: body.resume_parse_id, jdParseId: body.jd_parse_id, stage, runId})
 }
@@ -140,6 +147,9 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
     if (path === '/api/v1/mvp/health') {
       return
     }
+    if (isLegacyHarnessRequest(path)) {
+      return
+    }
 
     const requestBody = body && typeof body === 'object'
       ? body as Record<string, unknown>
@@ -183,6 +193,10 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
       } satisfies ApiResponse<never>
     }
   })
+  .use(dashboardRouter('/api/v1/mvp', {
+    matchesRequest: request => isLegacyHarnessRequest(new URL(request.url).pathname),
+    bodyFields: () => ['reason'],
+  }))
   /**
    * POST /api/v1/mvp/process
    * 多步统一测试入口：简历分析 -> 匹配分析 -> 简历生成 -> 面试建议。

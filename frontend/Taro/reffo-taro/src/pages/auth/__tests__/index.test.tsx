@@ -150,6 +150,24 @@ describe('AuthPage', () => {
     expect(screen.queryByRole('button', {name: '使用 Apple 登录'})).toBeNull()
   })
 
+  test('登录及注册界面提供协议和隐私政策入口', async () => {
+    const {rerender} = render(<AuthPage />)
+    expect(screen.getByText('用户协议')).not.toBeNull()
+    expect(screen.getByText('隐私政策')).not.toBeNull()
+
+    fillLoginForm()
+    await act(async () => {
+      fireEvent.click(screen.getByText('登录'))
+    })
+    await act(async () => {
+      mockFeedback.modal.mock.calls[0][0].onConfirm()
+    })
+
+    rerender(<AuthPage />)
+    expect(screen.getByText('注册前请阅读')).not.toBeNull()
+    expect(screen.getByText('用户协议')).not.toBeNull()
+  })
+
   test('only offers registration after login email is not found', async () => {
     render(<AuthPage />)
 

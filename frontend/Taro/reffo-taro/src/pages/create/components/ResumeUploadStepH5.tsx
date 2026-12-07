@@ -160,7 +160,7 @@ export default function ResumeUploadStepH5({
         />
       </View>
 
-      <Text className='reffo-create-tip'>您提供的信息越详细，Reffo 就越能为您生成一份与目标职位高度契合的简历</Text>
+      <Text className='reffo-create-tip'>请只提交完成优化所需的信息。上传文件会发送到 Reffo 后端和文件解析服务，用于本次简历优化。</Text>
     </View>
   )
 }
