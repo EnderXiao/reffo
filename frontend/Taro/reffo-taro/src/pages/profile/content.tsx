@@ -52,21 +52,24 @@ function ComplianceNotice({view}: {view: 'privacy' | 'terms'}) {
   const publishedUrl = getPublishedComplianceUrl(view)
   const blocks = parseComplianceMarkdown(markdown)
 
-  return (
-    <View className='profile-compliance'>
-      {hasUnfilledDisclosure || !publishedUrl ? (
-        <View className='profile-compliance__status'>
-          <Text className='profile-compliance__status-title'>正式文本尚未发布</Text>
-          <Text className='profile-compliance__status-copy'>
-            下方为待审核的工作草案，包含尚未确认的信息，不构成已生效的用户协议或隐私政策。正式发布前请联系产品运营方确认完整信息。
-          </Text>
-        </View>
-      ) : null}
-      {publishedUrl && !hasUnfilledDisclosure ? (
+  if (publishedUrl) {
+    return (
+      <View className='profile-compliance'>
         <Text className='profile-compliance__published-link' onClick={() => openExternalLink(publishedUrl)}>
           打开已发布的{view === 'privacy' ? '隐私政策' : '用户协议'}
         </Text>
-      ) : null}
+      </View>
+    )
+  }
+
+  return (
+    <View className='profile-compliance'>
+      <View className='profile-compliance__status'>
+        <Text className='profile-compliance__status-title'>{hasUnfilledDisclosure ? '正式文本尚未发布' : '未配置公开文本链接'}</Text>
+        <Text className='profile-compliance__status-copy'>
+          下方为待审核的工作草案，包含尚未确认的信息，不构成已生效的用户协议或隐私政策。正式发布前请完成审核和内容补充。
+        </Text>
+      </View>
       {blocks.map((block, index) => (
         <View key={`${block.type}-${index}`} className={`profile-compliance__block profile-compliance__block--${block.type}`}>
           {block.type === 'li' ? <Text className='profile-compliance__marker'>{block.marker}</Text> : null}
@@ -277,7 +280,7 @@ export default function ProfileContentPage() {
       <View className='reffo-profile-content__body'>
         <Text className='reffo-profile-content__title'>{titles[view]}</Text>
 
-        {view === 'account' ? (
+        {view === 'account' && session ? (
           <View className='profile-account'>
             <View className='profile-account__identity'>
               <ProfileAvatar email={session.user.email || ''} />

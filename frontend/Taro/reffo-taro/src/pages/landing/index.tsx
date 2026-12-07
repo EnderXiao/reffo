@@ -78,7 +78,7 @@ function confirmResumeProcessing(): Promise<boolean> {
   return new Promise(resolve => {
     feedback.modal({
       title: '简历文件处理说明',
-      content: '选择 PDF 后，文件会发送到 Reffo 后端和当前配置的文件解析服务提取文字。开始优化后，简历文字和岗位描述会发送给 Reffo 后端及当前配置的大模型服务。游客使用时，生成过程数据暂存在本机。请只提交完成求职优化所需的信息。',
+      content: 'PDF 会上传至文件解析服务，MD 和 TXT 会在本机读取。选好文件后，Reffo 会将简历文字发送给 AI 服务推荐岗位。游客简历会暂存在本机，登录后会同步到账号。请先移除身份证号、住址等求职无关信息。',
       confirmText: '继续上传',
       cancelText: '暂不上传',
       tone: 'guide',
@@ -2671,7 +2671,7 @@ export default function LandingPage() {
           <View className='reffo-landing-onboarding__queue-guidance'>
             <Text>
               {isSelectedUploadCard
-                ? '上传前请确认：简历会发送到 Reffo 后端和文件解析服务，仅用于本次优化。'
+                ? '支持 PDF、MD、TXT。选好文件后，AI 会根据你的简历推荐岗位。'
                 : '简历还没准备好？可以选择一位虚构的求职者以开始。'}
             </Text>
           </View>

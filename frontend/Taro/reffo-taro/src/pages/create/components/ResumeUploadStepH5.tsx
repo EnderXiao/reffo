@@ -160,7 +160,7 @@ export default function ResumeUploadStepH5({
         />
       </View>
 
-      <Text className='reffo-create-tip'>请只提交完成优化所需的信息。上传文件会发送到 Reffo 后端和文件解析服务，用于本次简历优化。</Text>
+      <Text className='reffo-create-tip'>PDF 会上传至文件解析服务，MD 和 TXT 在本机读取。生成简历时，简历文字与岗位描述会发送给 AI 服务。请先移除身份证号、住址等求职无关信息。</Text>
     </View>
   )
 }

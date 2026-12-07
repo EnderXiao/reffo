@@ -25,13 +25,19 @@ import {historyDocumentRef, ResumeHistoryCommitError} from '@/services/resume-hi
 import {saveCompletionBaseline} from '@/services/resume-completion-baseline'
 import {persistInputParseTrace} from '@/services/generation-input-trace'
 import {LandingRecommendationError} from '@/services/landing-recommendation'
-import {dashboardRouter} from '@/auth/dashboard-guard'
+import {dashboardAccessFor, dashboardRouter} from '@/auth/dashboard-guard'
 
 const parseReferences = {resume_parse_id: t.Optional(t.String({format: 'uuid'})), jd_parse_id: t.Optional(t.String({format: 'uuid'}))}
 function isLegacyHarnessRequest(path: string) {
-  return path === '/api/v1/mvp/dashboard'
-    || path === '/api/v1/mvp/regression-dataset'
-    || path.startsWith('/api/v1/mvp/runs/')
+  const canonical = path.replace(/\/$/, '')
+  return canonical === '/api/v1/mvp/dashboard'
+    || canonical === '/api/v1/mvp/regression-dataset'
+    || canonical.startsWith('/api/v1/mvp/runs/')
+}
+
+// Elysia 路由匹配后再次检查已认证的后台身份，覆盖等价路径。
+function requireHarnessMember({request}: {request: Request}) {
+  dashboardAccessFor(request)
 }
 
 async function traceSingleInput(body: {resume_parse_id?: string; jd_parse_id?: string}, stage: string, runId: unknown) {
@@ -294,6 +300,7 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
       data: await getHarnessRunRepository().getDashboardMetrics(),
     }),
     {
+      beforeHandle: requireHarnessMember,
       detail: {
         summary: 'Harness 指标概览',
         description: '返回 run 状态、step 状态、attempt 延迟/token 和失败样本数量等基础指标',
@@ -313,6 +320,7 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
       data: await getHarnessRunRepository().buildRegressionDataset(Number(query.limit ?? 20)),
     }),
     {
+      beforeHandle: requireHarnessMember,
       query: t.Object({
         limit: t.Optional(t.String({ description: '最多导出条数，默认 20' })),
       }),
@@ -350,6 +358,7 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
       }
     },
     {
+      beforeHandle: requireHarnessMember,
       params: t.Object({
         run_id: t.String({ description: 'Harness runId' }),
       }),
@@ -387,6 +396,7 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
       }
     },
     {
+      beforeHandle: requireHarnessMember,
       params: t.Object({
         run_id: t.String({ description: 'Harness runId' }),
       }),
@@ -424,6 +434,7 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
       }
     },
     {
+      beforeHandle: requireHarnessMember,
       params: t.Object({
         run_id: t.String({ description: 'Harness runId' }),
       }),

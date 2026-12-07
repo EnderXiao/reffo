@@ -119,6 +119,8 @@ jobs:
         env:
           REFFO_VERSION: ${{ steps.metadata.outputs.version }}
           REFFO_RELEASE_NOTES: ${{ steps.metadata.outputs.notes }}
+          REFFO_PRIVACY_POLICY_URL: ${{ vars.REFFO_PRIVACY_POLICY_URL }}
+          REFFO_TERMS_URL: ${{ vars.REFFO_TERMS_URL }}
         run: pnpm build:h5:prod
 
       - name: Validate Supabase migration inventory

@@ -1086,7 +1086,7 @@ describe('启动封页', () => {
 
     expect(selectedUploadCard?.className)
       .toContain('reffo-landing-onboarding__card--queue-selected-source')
-    expect(screen.getByText('上传前请确认：简历会发送到 Reffo 后端和文件解析服务，仅用于本次优化。')).not.toBeNull()
+    expect(screen.getByText('支持 PDF、MD、TXT。选好文件后，AI 会根据你的简历推荐岗位。')).not.toBeNull()
     expect(screen.queryByRole('button', {name: '删除上传简历卡片'})).toBeNull()
   })
 

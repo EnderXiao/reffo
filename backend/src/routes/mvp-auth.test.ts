@@ -1,37 +1,40 @@
-import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { Elysia } from 'elysia'
+import * as supabase from '@/repositories/supabase/client'
+import * as dashboardSecurity from '@/repositories/dashboard-security'
+import { HarnessRunRepository } from '@/repositories/harness-run-repository'
+import { mvpRoutes } from '@/routes/mvp'
 import { ResumeOptimizationWorkflow } from '@/workflows/resume-optimization-workflow'
 import { ResumeQuotaError } from '@/services/resume-quota'
 
 const TEST_USER = '11111111-1111-4111-8111-111111111111'
-let dashboardRole: 'owner' | 'viewer' | null = 'owner'
-
-mock.module('@/repositories/supabase/client', () => ({
-  createSupabaseRestClient: () => ({request: async () => []}),
-  getSupabaseAuthUser: async () => ({id: TEST_USER}),
-  SupabaseRestError: class SupabaseRestError extends Error {status = 500},
-}))
-mock.module('@/repositories/dashboard-security', () => ({
-  findDashboardMember: async () => dashboardRole ? {user_id: TEST_USER, role: dashboardRole, status: 'active'} : null,
-  insertDashboardAudit: async () => undefined,
-}))
-
-const { mvpRoutes } = await import('@/routes/mvp')
-
-afterEach(() => {
-  dashboardRole = 'owner'
-})
+const mounted = new Elysia().use(mvpRoutes)
 
 describe('mvpRoutes auth guard', () => {
-  test('requires dashboard membership for legacy harness reads', async () => {
+  const spies: Array<{mockRestore(): void}> = []
+  let dashboardRole: 'owner' | 'viewer' | null
+  beforeEach(() => {
     dashboardRole = null
-    try {
-      const response = await mvpRoutes.handle(new Request('http://localhost/api/v1/mvp/dashboard', {
-        headers: {Authorization: 'Bearer test-token'},
-      }))
-      expect(response.status).toBe(403)
-      await expect(response.json()).resolves.toMatchObject({success: false, error: {code: 'DASHBOARD_FORBIDDEN'}})
-    } finally {
-      dashboardRole = 'owner'
+    spies.push(spyOn(supabase, 'getSupabaseAuthUser').mockResolvedValue({id: TEST_USER}))
+    spies.push(spyOn(dashboardSecurity, 'findDashboardMember').mockImplementation(async () =>
+      dashboardRole ? {user_id: TEST_USER, role: dashboardRole, status: 'active'} : null))
+    spies.push(spyOn(dashboardSecurity, 'insertDashboardAudit').mockResolvedValue(undefined))
+  })
+  afterEach(() => {
+    for (const spy of spies.splice(0).reverse()) spy.mockRestore()
+  })
+
+  test('requires staff membership for every legacy harness read including trailing slash aliases', async () => {
+    for (const app of [mvpRoutes, mounted]) {
+      for (const route of ['dashboard', 'regression-dataset', 'runs/test-run', 'runs/test-run/replay']) {
+        for (const suffix of ['', '/']) {
+          const response = await app.handle(new Request('http://localhost/api/v1/mvp/' + route + suffix, {
+            headers: {Authorization: 'Bearer test-token'},
+          }))
+          expect(response.status).toBe(403)
+          await expect(response.json()).resolves.toMatchObject({error: {code: 'DASHBOARD_FORBIDDEN'}})
+        }
+      }
     }
   })
 
@@ -59,16 +62,16 @@ describe('mvpRoutes auth guard', () => {
 
   test('allows legacy harness writes for owners', async () => {
     dashboardRole = 'owner'
-    const write = spyOn((await import('@/repositories/harness-run-repository')).HarnessRunRepository.prototype, 'createFailureSample')
-      .mockImplementation(async () => ({id: 'sample-1'} as never))
+    const write = spyOn(HarnessRunRepository.prototype, 'createFailureSample').mockReturnValue(null)
+    spies.push(write)
     const response = await mvpRoutes.handle(new Request('http://localhost/api/v1/mvp/runs/run-1/failure-samples', {
       method: 'POST',
       headers: {Authorization: 'Bearer test-token', 'Content-Type': 'application/json'},
       body: JSON.stringify({reason: 'test'}),
     }))
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(404)
+    await expect(response.json()).resolves.toMatchObject({error: {code: 'RUN_NOT_FOUND'}})
     expect(write).toHaveBeenCalledWith('run-1', 'test')
-    write.mockRestore()
   })
 
   test('returns 429 when analysis completion encounters an exhausted quota', async () => {
