@@ -2,6 +2,8 @@
 
 基于 Bun + Elysia + TypeScript 的后端服务，提供 AI 简历优化、OCR 解析、源简历持久化、生成历史持久化和 Agent Harness 观测能力。
 
+新任务默认按 v4 输出岗位匹配分。部署时可通过 `MATCH_SCORE_POLICY=shadow` 对外使用 v3，在服务端匹配检查点的 `matchScore.metadata.shadowV4` 对照新分。小范围验证后设为 `v4`，回退设为 `v3`。配置在新任务或新分析会话开始时固定，模型缓存、历史评分及分享快照沿用各自的版本。
+
 ## 技术栈
 
 - **运行时**: Bun 1.0+

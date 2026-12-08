@@ -58,7 +58,7 @@ export function generationJobRetryChanges(job: GenerationJob, fingerprint: strin
   const reset = job.payload.releaseFingerprint !== fingerprint && !hasCompletedGeneration(job.payload)
   return {
     status: 'queued', error: null, lease_token: null, lease_expires_at: now,
-    ...(reset ? {stage: 'analysis', payload: {input: job.payload.input, releaseFingerprint: fingerprint}}
+    ...(reset ? {stage: 'analysis', payload: {input: job.payload.input, ...(job.payload.scorePolicy ? {scorePolicy: job.payload.scorePolicy} : {}), releaseFingerprint: fingerprint}}
       : job.payload.failure ? {payload: withoutGenerationFailure(job.payload)} : {}),
   }
 }

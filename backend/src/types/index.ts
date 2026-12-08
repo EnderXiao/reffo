@@ -146,7 +146,7 @@ export interface MatchAnalysis {
   requirement_judgments?: import('@/v5/targeting/judgments').RequirementJudgmentBundle
   experience_duration?: import('@/v5/experience-duration').ExperienceDuration
   action_plan?: import('@/shared/resume-actions').ResumeActionPlan
-  score_formula_version?: 'match-score-v1' | 'match-score-v2' | 'match-score-v3'
+  score_formula_version?: 'match-score-v1' | 'match-score-v2' | 'match-score-v3' | 'match-score-v4'
   score_calibration_status?: 'pending' | 'calibrated' | 'rules_based'
   score_basis?: 'current_material_requirement_coverage'
   score_status?: import('@/shared/job-analysis').MatchScoreStatus

@@ -25,7 +25,7 @@ export function projectResumeHistoryScore(history: ResumeHistoryRecord): ResumeH
   const match = canonicalMatchAnalysisSchema.safeParse({schemaVersion, judgmentBundle, requirementMatches, strengths, gaps, positioning, scoreInputs, contextUsed})
   if (!match.success) return unavailable()
 
-  const score = calculateV5MatchScore({resume: basis.resumeEvidenceBundle, job: basis.jobRequirementBundle, match: match.data})
+  const score = calculateV5MatchScore({resume: basis.resumeEvidenceBundle, job: basis.jobRequirementBundle, match: match.data}, undefined, 'v3')
   return {...history, match_score: score.score, process_result: {...result, matching: {...matching,
     match_score: score.score,
     score_status: score.metadata?.status,

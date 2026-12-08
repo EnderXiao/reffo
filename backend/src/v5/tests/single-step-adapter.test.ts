@@ -72,6 +72,36 @@ test('old matching cache hits repair presentation without another model call or 
   expect(oldMatching).toEqual(cachedBefore)
 })
 
+test('new sessions rescore matching and generated cache hits, while old sessions retain their formula', async () => {
+  const fixture = createSingleStepFixture()
+  const artifacts = new Map<string, unknown>()
+  const cache: ConstructorParameters<typeof V5SingleStepAdapter>[3] = {resolve: async input => {
+    const hit = artifacts.get(input.stage)
+    if (hit && input.validate(hit)) return {value: await hit, cacheStatus: 'hit'}
+    const value = await input.compute({timeoutMs: 205000, signal: new AbortController().signal})
+    artifacts.set(input.stage, value)
+    return {value, cacheStatus: 'miss'}
+  }}
+  const repository = new V5CheckpointRepository('score-policy', new MemoryCheckpointStorage())
+  const adapter = new V5SingleStepAdapter(repository, fixture.createWorkflow,
+    new V5AnalysisCacheRepository(new MemoryAnalysisCacheStorage()), cache)
+  const owner = 'score-owner'
+  const old = await adapter.analyze(FIXTURE_RESUME, owner, {scorePolicy: 'v3'})
+  const current = await adapter.analyze(FIXTURE_RESUME, owner, {scorePolicy: 'v4'})
+  const first = await adapter.match(old.data.structured_resume, FIXTURE_JD, owner)
+  await adapter.generate(old.data.structured_resume, first.data, owner)
+  const calls = fixture.versions.length
+  const next = await adapter.match(current.data.structured_resume, FIXTURE_JD, owner)
+  await adapter.generate(current.data.structured_resume, next.data, owner)
+  const saved = await repository.load(String(next.data.jd_structure._v5_context), owner)
+  expect(saved.payload).toMatchObject({generated: {matchScore: {formulaVersion: 'match-score-v4', score: next.data.match_score}}})
+  expect(next.data.score_formula_version).toBe('match-score-v4')
+  expect(first.data.score_formula_version).toBe('match-score-v3')
+  expect(next.data.match_score).not.toBe(first.data.match_score)
+  expect((await adapter.match(old.data.structured_resume, FIXTURE_JD, owner)).data.match_score).toBe(first.data.match_score)
+  expect(fixture.versions.length).toBe(calls)
+})
+
 test('single-stage workflows use the remaining coordinator budget and its cancellation signal',async()=>{
   const controller=new AbortController(),fixture=createSingleStepFixture(),received:Array<{timeoutMs:number|undefined;signal:AbortSignal|undefined}>=[]
   const adapter=new V5SingleStepAdapter(new V5CheckpointRepository('remaining-budget',new MemoryCheckpointStorage()),()=>{
@@ -135,7 +165,7 @@ test('legacy-shaped single requests run V5 only, preserve context across instanc
   const matching = await adapter().match(cachedAnalysis.data.structured_resume, FIXTURE_JD, 'user1')
   expect(versions).toHaveLength(3)
   expect(typeof matching.data.match_score).toBe('number')
-  expect(matching.data.score_formula_version).toBe('match-score-v3')
+  expect(matching.data.score_formula_version).toBe('match-score-v4')
   expect(matching.data.score_calibration_status).toBe('rules_based')
   // 前端的匹配标准化会重建外层对象，但原样保留 jd_structure。
   const normalized = {match_score: 999, jd_structure: JSON.parse(JSON.stringify(matching.data.jd_structure))}

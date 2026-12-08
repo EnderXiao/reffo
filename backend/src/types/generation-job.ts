@@ -26,6 +26,7 @@ export interface GenerationJobInput {
   location: string
 }
 export interface GenerationJobPayload {
+  scorePolicy?: import('@/config/env').MatchScorePolicy
   input: GenerationJobInput
   releaseFingerprint?: string
   stageFingerprints?: Partial<Record<'extraction'|'matching'|'generation'|'interview',string>>

@@ -1,4 +1,7 @@
 import {isJobRequirementText} from '@/shared/job-analysis'
+import {env, type MatchScorePolicy} from '@/config/env'
+import type {CanonicalSourceDocument} from '@/v5/types'
+import {calculateMaterialMatchScore} from './match-score-v4'
 import type { JobRequirementBundle, MatchScoreBreakdown, ResumeEvidenceBundle, V5MatchAnalysis } from '@/v5/types'
 
 const STATUS_WEIGHT = {
@@ -24,7 +27,14 @@ export function calculateV5MatchScore(input: {
   resume: ResumeEvidenceBundle
   job: JobRequirementBundle
   match: V5MatchAnalysis
-}): MatchScoreBreakdown {
+}, document?: CanonicalSourceDocument, policy: MatchScorePolicy = env.MATCH_SCORE_POLICY): MatchScoreBreakdown {
+  const judgments = input.match.judgmentBundle
+  if (policy !== 'v3' && judgments && document) {
+    const current = calculateMaterialMatchScore({...input, document, judgments})
+    if (policy === 'v4') return current
+    const previous = calculateV5MatchScore(input, document, 'v3')
+    return {...previous, metadata: {...previous.metadata, shadowV4: {score: current.score, counts: current.metadata?.counts}}}
+  }
   const requirementAtoms = input.job.requirementAtoms.filter(item => isJobRequirementText(item.verbatimText, input.job.basicInfo))
   input = {...input, job: {...input.job, requirementAtoms}}
   if (!requirementAtoms.length || !input.resume.evidenceAtoms.some(atom => atom.status !== 'excluded')) {

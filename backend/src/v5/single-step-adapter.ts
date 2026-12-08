@@ -20,6 +20,7 @@ import {resumeEvidenceBundleSchema,jobRequirementBundleSchema,canonicalMatchAnal
 import {validateCompletionDocument, isCompletionV4, serializeDraft} from '@/shared/resume-completion'
 import { createTrustedResumeExtractionCache } from '@/v5/resume-extraction-cache'
 import { V5ResumeOptimizationWorkflow, type V5MatchingCheckpoint } from '@/v5/main/workflow'
+import {calculateV5MatchScore} from '@/v5/match-score'
 import { toResumeAnalysis, toMatchAnalysis, toLegacyMvpProcessResponse, toInterviewPreparation } from '@/v5/main/compatibility'
 import {resolveRequirementAnalysis} from '@/job-analysis/portrait'
 import {isV5ProductDeliverable} from '@/v5/delivery-gate'
@@ -105,6 +106,7 @@ export function analysisCacheKeyFor(source: string, owner: string) {
 }
 
 interface ResumeCheckpoint {
+  scorePolicy?: import('@/config/env').MatchScorePolicy
   kind: 'resume'
   source: string
   extraction: V5ResumeExtractionResult
@@ -143,6 +145,7 @@ interface AnalyzeComputeResult {
 }
 
 export interface AnalyzeRequestOptions {
+  scorePolicy?: import('@/config/env').MatchScorePolicy
   onCacheMiss?: () => Promise<void>
 }
 
@@ -234,7 +237,7 @@ export class V5SingleStepAdapter {
     // 会话预算以本次 /analyze 响应起算：缓存命中时同样续期，
     // 避免复用的旧 deadline 在后续步骤一开始就过期。
     const budget = freshSessionBudget()
-    const checkpoint = {...resolved.value.checkpoint, budget}
+    const checkpoint = {...resolved.value.checkpoint, budget, scorePolicy: options.scorePolicy ?? env.MATCH_SCORE_POLICY}
     const token = await this.repository.save(owner, checkpoint)
     return {
       runId: resolved.value.runId,
@@ -331,12 +334,16 @@ export class V5SingleStepAdapter {
     const cached = await this.stageCache.resolve<V5MatchingCheckpoint>({owner,stage:'matching',timeoutMs: budgetTimeoutMs,
       dependency:{extraction: stored.extraction.resumeEvidenceBundle, jd: canonicalizeSourceDocument(canonicalJobDescription,'stage-jd').canonicalDocument.sha256},
       sourceDigest: stored.sourceDigest ?? canonicalizeSourceDocument(stored.source,'stage-source').canonicalDocument.sha256,
-      compute: ({timeoutMs,signal}) => this.workflow(owner).matchResume({resumeMarkdown: stored.source,jobDescription:canonicalJobDescription,workflowTimeoutMs:Math.min(budgetTimeoutMs,timeoutMs),signal},stored.extraction),
+      compute: ({timeoutMs,signal}) => this.workflow(owner).matchResume({resumeMarkdown: stored.source,jobDescription:canonicalJobDescription,
+        scorePolicy: stored.scorePolicy ?? 'v3', workflowTimeoutMs:Math.min(budgetTimeoutMs,timeoutMs),signal},stored.extraction),
       validate: (value): value is V5MatchingCheckpoint => !!value && typeof value === 'object' && (value as V5MatchingCheckpoint).state === 'matched'
         && jobRequirementBundleSchema.safeParse((value as V5MatchingCheckpoint).jobRequirementBundle).success
         && resumeEvidenceBundleSchema.safeParse((value as V5MatchingCheckpoint).extraction?.resumeEvidenceBundle).success
         && (()=>{const {actionPlan,...analysis}=(value as V5MatchingCheckpoint).matchAnalysis as V5MatchingCheckpoint['matchAnalysis'] & {actionPlan?:ResumeActionPlan};return canonicalMatchAnalysisSchema.safeParse(analysis).success && (!actionPlan || !validateActionPlan(actionPlan).length)})()})
-    const result = {...cached.value, requirementAnalysis: resolveRequirementAnalysis(cached.value.requirementAnalysis, canonicalJobDescription)}
+    // Cached evidence is version-independent. Each session owns its numeric projection.
+    const score = calculateV5MatchScore({resume: stored.extraction.resumeEvidenceBundle, job: cached.value.jobRequirementBundle,
+      match: cached.value.matchAnalysis}, cached.value.canonicalJobDocument, stored.scorePolicy ?? 'v3')
+    const result = {...cached.value, matchScore: score, requirementAnalysis: resolveRequirementAnalysis(cached.value.requirementAnalysis, canonicalJobDescription)}
     // Tokens are fresh request capabilities; cached artifacts never retain an old resume token.
     const token = await this.repository.save(owner, {kind:'matching',resumeToken,checkpoint:result,
       ...(options.landingRecommendationOptionToken ? {landingRecommendationOptionToken: options.landingRecommendationOptionToken} : {}),
@@ -373,7 +380,7 @@ export class V5SingleStepAdapter {
         return result
       },
       validate:isReusableGenerationResult})
-    const result = {...cached.value, requirementAnalysis: resolveRequirementAnalysis(cached.value.requirementAnalysis,
+    const result = {...cached.value, matchScore: stored.checkpoint.matchScore, requirementAnalysis: resolveRequirementAnalysis(cached.value.requirementAnalysis,
       stored.checkpoint.canonicalJobDocument.blocks.map(block => block.text).join('\n'))}
     assertGenerationDeliverable(result)
     const response = toLegacyMvpProcessResponse(result)

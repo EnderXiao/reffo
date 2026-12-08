@@ -136,6 +136,7 @@ import {
 } from '@/v5/validators'
 
 export interface V5WorkflowInput {
+  scorePolicy?: import('@/config/env').MatchScorePolicy
   resumeMarkdown: string
   jobDescription: string
   outputLanguage?: string
@@ -989,7 +990,8 @@ export class V5ResumeOptimizationWorkflow {
       })
       matchAnalysis.actionPlan ??= buildEditorialActionLedger({resume: resumeEvidenceBundle, match: matchAnalysis})
       const actionPlan = matchAnalysis.actionPlan
-      const matchScore = calculateV5MatchScore({resume: resumeEvidenceBundle, job: jobRequirementBundle, match: matchAnalysis})
+      const matchScore = resume.matching?.matchScore ?? calculateV5MatchScore(
+        {resume: resumeEvidenceBundle, job: jobRequirementBundle, match: matchAnalysis}, jobDocument.canonicalDocument, input.scorePolicy)
       if (targetedCandidate && !jobFitMap) throw new Error('JOB_TARGETING_FIT_MAP_MISSING')
       const targeting = targetedCandidate && jobFitMap ? { profile: targetedCandidate.jobSuccessProfile, targets: jobTargets, fit: jobFitMap } : undefined
       if (targeting) await this.onTargetingAnalysis?.(targeting)

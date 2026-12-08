@@ -365,9 +365,13 @@ export interface V5MatchAnalysis {
 }
 
 export interface MatchScoreBreakdown {
-  formulaVersion: 'match-score-v1' | 'match-score-v2' | 'match-score-v3'
+  formulaVersion: 'match-score-v1' | 'match-score-v2' | 'match-score-v3' | 'match-score-v4'
   score: number | null
-  metadata?: {status?: import('@/shared/job-analysis').MatchScoreStatus; candidateScore?: number | null; calibrationStatus?: 'pending' | 'calibrated' | 'rules_based'; scoreBasis?: 'current_material_requirement_coverage'; evaluatedGroupCount?: number; unprovenGroupCount?: number; conflictingGroupCount?: number; deduplicatedRequirementCount?: number}
+  metadata?: {status?: import('@/shared/job-analysis').MatchScoreStatus; candidateScore?: number | null; calibrationStatus?: 'pending' | 'calibrated' | 'rules_based'; scoreBasis?: 'current_material_requirement_coverage'; evaluatedGroupCount?: number; unprovenGroupCount?: number; conflictingGroupCount?: number; deduplicatedRequirementCount?: number
+    counts?: Record<'direct' | 'transferable_or_partial' | 'not_met' | 'unproven', number>
+    capReason?: 'unmet_qualification' | 'unverified_qualification' | null
+    shadowV4?: {score: number | null; counts?: NonNullable<MatchScoreBreakdown['metadata']>['counts']}
+  }
   label: 'based_on_current_material'
   confidence: 'high' | 'medium' | 'low'
   components: Array<{
