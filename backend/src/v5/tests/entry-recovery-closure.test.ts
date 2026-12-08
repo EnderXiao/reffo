@@ -166,7 +166,7 @@ test('an unaffected paragraph keeps its blank, detail decision and action receip
   const written: WrittenEntry = {entryId, detailAssessments: [detail], actionReceipts: [receipt], paragraphs: [
     {unitId: 'kept', role: 'detail', text: f.source.verbatimText, evidenceIds: [id], segments: [
       {kind: 'fact', text: f.source.verbatimText.slice(0, -1), evidenceIds: [id]},
-      {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding', candidates: []},
+      {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding'},
       {kind: 'fact', text: '。', evidenceIds: [id]}]},
     {unitId: 'bad', role: 'detail', text: '错误数字999', evidenceIds: [id]},
   ]}
@@ -197,7 +197,7 @@ test('reliable compiler paragraph mapping recovers only that source paragraph an
   const f = fixture(), id = f.source.evidenceId
   const safe: WrittenEntry['paragraphs'][number] = {unitId: 'safe', role: 'detail', text: f.source.verbatimText, evidenceIds: [id], segments: [
     {kind: 'fact', text: f.source.verbatimText.slice(0, -1), evidenceIds: [id]},
-    {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding', candidates: []},
+    {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding'},
     {kind: 'fact', text: '。', evidenceIds: [id]}]}
   const written = {...f.output.entries[0], entryId: f.business.entryId, paragraphs: [safe,
     {unitId: 'bad', role: 'detail' as const, text: '多出999个用户', evidenceIds: [id]}]}
@@ -216,7 +216,7 @@ test('correcting a number cannot erase an otherwise valid blank in the same para
   const written: WrittenEntry = {entryId, detailAssessments: [detail], paragraphs: [{unitId: 'same-unit', role: 'detail',
     text: '参与访谈999次。', evidenceIds: [id], segments: [
       {kind: 'fact', text: '参与访谈999次', evidenceIds: [id]},
-      {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding', candidates: []},
+      {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding'},
       {kind: 'fact', text: '。', evidenceIds: [id]}]}]}
   const output = {...f.output, entries: f.output.entries.map(entry => entry.entryId === entryId ? written : entry)}
   let calls = 0
@@ -290,7 +290,7 @@ test('the server ancillary slot owns non-applicable coverage while body and busi
     expressionState: 'underspecified', decision: 'supplement', reason: '需要补充', benefit: '表达岗位价值'}]})
   Object.assign(ancillary.paragraphs[0], {segments: [
     {kind: 'fact', text: '参与实践：用户访谈', evidenceIds: [skill.facts[0].evidenceId]},
-    {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'invalid-ancillary-gap', candidates: []},
+    {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'invalid-ancillary-gap'},
     {kind: 'fact', text: '。', evidenceIds: [skill.facts[0].evidenceId]}]})
   expect(() => compileEntryWriting({output: badDetail, entryPlan: f.plan, resume: f.input.resume, policy: f.input.policy})).toThrow(SupportedWritingError)
   const badBusiness = structuredClone(output)

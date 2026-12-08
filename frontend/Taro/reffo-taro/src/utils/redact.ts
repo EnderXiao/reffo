@@ -6,6 +6,10 @@ const SENSITIVE_KEYS = new Set([
   'token',
   'access_token',
   'refresh_token',
+  'resume_markdown',
+  'structured_resume',
+  '_v5_context',
+  'recommendation_option_token',
 ])
 
 export function redactSensitiveData(value: unknown): unknown {

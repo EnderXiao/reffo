@@ -187,6 +187,23 @@ taro-page-core:has(.reffo-auth)::-webkit-scrollbar,
   gap: 14px;
 }
 
+.reffo-auth__legal-links {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  color: rgba(17, 24, 32, 0.56);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.reffo-auth__legal-links [role='button'] {
+  color: #126fe8;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .reffo-auth__field {
   display: flex;
   flex-direction: column;

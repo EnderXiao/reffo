@@ -64,6 +64,13 @@ describe('ApiClient', () => {
   });
 
   describe('认证 token 管理', () => {
+    test('预览请求关闭重试时，传输超时只发送一次 POST', async () => {
+      mockRequest.mockRejectedValueOnce({errMsg: 'request:fail timeout'});
+      await expect(apiClient.post('/mvp/landing/recommendations', {}, {timeout: 32000, retry: false})).rejects.toThrow();
+      expect(mockRequest).toHaveBeenCalledTimes(1);
+      expect(mockRequest.mock.calls[0][0]).toMatchObject({timeout: 32000});
+    });
+
     test('应该能设置认证 token', () => {
       const token = 'test-token-123';
       apiClient.setAuthToken(token);
@@ -350,7 +357,7 @@ describe('ApiClient', () => {
       }
     });
 
-    test('开启日志时业务错误保留后端诊断详情', async () => {
+    test('开启日志时仅记录安全诊断字段并保留请求错误详情', async () => {
       const details = {
         run_id: 'run-123',
         error_code: 'V5_SUPPORTED_WRITING_BLOCKED',
@@ -386,8 +393,10 @@ describe('ApiClient', () => {
         expect(errorLog).toHaveBeenCalledWith('[API Error]', expect.objectContaining({
           code: 'GENERATE_FAILED',
           statusCode: 422,
-          details,
+          traceId: expect.any(String),
         }))
+        expect(errorLog.mock.calls[0][1]).not.toHaveProperty('details')
+        expect(errorLog.mock.calls[0][1]).not.toHaveProperty('message')
       } finally {
         errorLog.mockRestore()
       }

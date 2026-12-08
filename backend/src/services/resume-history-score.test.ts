@@ -67,7 +67,7 @@ describe('历史评分只读投影', () => {
     expect(toSummary(history).match_score).toBe(expected.score)
     const publicHistory = publicResumeHistory(history)
     expect(publicHistory.match_score).toBe(expected.score)
-    expect(processResult(publicHistory).matching).toEqual(matching)
+    expect(processResult(publicHistory).matching).toMatchObject(matching)
     expect(processResult(publicHistory)).not.toHaveProperty('server_interview_basis')
     expect(processResult(projected).optimized.completion_document).toBe(document)
     expect(projected.commit_ack).toBe(history.commit_ack)
@@ -93,11 +93,11 @@ describe('历史评分只读投影', () => {
       {version: 'interview-generation-basis-v1', result: {runId: 'incomplete', artifact: {claims: []}, resumeEvidenceBundle: {evidenceAtoms: []},
         jobRequirementBundle: {requirementAtoms: []}, matchAnalysis: {requirementMatches: [], judgmentBundle: {items: []}}}}]) {
       result.server_interview_basis = basis
-      expect(projectResumeHistoryScore(history)).toBe(history)
+      expect(projectResumeHistoryScore(history)).toMatchObject({match_score: null, process_result: {matching: {score_status: 'legacy_basis_missing'}}})
     }
     result.server_interview_basis = valid
     delete savedInterviewGenerationBasis(history)!.matchAnalysis.judgmentBundle
-    expect(projectResumeHistoryScore(history)).toBe(history)
+    expect(projectResumeHistoryScore(history)).toMatchObject({match_score: null, process_result: {matching: {score_status: 'legacy_basis_missing'}}})
   })
 
   test('格式错误的嵌套判断安全保留待评估，不使历史列表失败', () => {
@@ -107,7 +107,7 @@ describe('历史评分只读投影', () => {
     malformed.supportedAspects = null
     expect(() => toSummary(history)).not.toThrow()
     expect(toSummary(history).match_score).toBeNull()
-    expect(projectResumeHistoryScore(history)).toBe(history)
+    expect(projectResumeHistoryScore(history)).toMatchObject({match_score: null, process_result: {matching: {score_status: 'legacy_basis_missing'}}})
   })
 
   test('全部未知继续待评估，部分未知仍返回当前材料分且不改写未知判断', () => {
@@ -158,3 +158,11 @@ describe('历史评分只读投影', () => {
     expect(history.match_score).toBeNull()
   })
 })
+
+ test('v3 source-recovery null scores are re-evaluated from trusted history just like a fresh result', () => {
+  const {history, generated} = fixture()
+  processResult(history).matching.score_formula_version = 'match-score-v3'
+  const expected = calculateV5MatchScore({resume: generated.resumeEvidenceBundle, job: generated.jobRequirementBundle, match: generated.matchAnalysis})
+  expect(projectResumeHistoryScore(history).match_score).toBe(expected.score)
+  expect(processResult(publicResumeHistory(history)).matching).toMatchObject({score_status: 'evaluated', match_score: expected.score})
+ })

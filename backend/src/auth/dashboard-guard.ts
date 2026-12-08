@@ -11,6 +11,11 @@ const WINDOW = 60_000
 const MAX_BUCKETS = 4096
 let authInFlight = 0
 
+interface DashboardRouterOptions {
+  matchesRequest?: (request: Request) => boolean
+  bodyFields?: (request: Request) => readonly string[]
+}
+
 export function consumeDashboardLimit(key: string, limit: number, now = Date.now()) {
   let entry = buckets.get(key)
   if (!entry || entry.until <= now) {
@@ -44,10 +49,12 @@ export function dashboardAccessFor(request: Request) {
 }
 
 // 每个后台 router 自带 guard：单独挂载路由也不会遗漏鉴权。
-export function dashboardRouter(prefix = '/api/v1/dashboard') {
+export function dashboardRouter(prefix = '/api/v1/dashboard', options: DashboardRouterOptions = {}) {
+  const matchesRequest = options.matchesRequest ?? isDashboard
+
   return new Elysia({prefix, normalize: false})
     .onRequest(async ({request, set}) => {
-      if (!isDashboard(request) || accessByRequest.has(request)) return
+      if (!matchesRequest(request) || accessByRequest.has(request)) return
       try {
         const headers = Object.fromEntries(request.headers.entries())
         set.headers['cache-control'] = 'no-store'
@@ -82,7 +89,7 @@ export function dashboardRouter(prefix = '/api/v1/dashboard') {
       }
     })
     .onParse(async ({request, contentType, set}) => {
-      if (!isDashboard(request)) return
+      if (!matchesRequest(request)) return
       if (parsedBodies.has(request)) return parsedBodies.get(request)
       if (['GET','HEAD','OPTIONS','DELETE'].includes(request.method)) return
       if (contentType !== 'application/json') throw new DashboardAccessError('DASHBOARD_INVALID_INPUT','后台写请求必须使用 JSON',400)
@@ -105,7 +112,8 @@ export function dashboardRouter(prefix = '/api/v1/dashboard') {
       let body: unknown
       try {body=JSON.parse(new TextDecoder().decode(bytes))} catch {throw new DashboardAccessError('DASHBOARD_INVALID_INPUT','请求体不是有效 JSON',400)}
       const path = new URL(request.url).pathname
-      const allowed = path.endsWith('/charts') ? ['chartType','title','dataQuery','position'] : path.endsWith('/pages') ? ['name','slug'] : request.method === 'PATCH' ? ['status'] : ['eventName','params','page','description']
+      const allowed = options.bodyFields?.(request)
+        ?? (path.endsWith('/charts') ? ['chartType','title','dataQuery','position'] : path.endsWith('/pages') ? ['name','slug'] : request.method === 'PATCH' ? ['status'] : ['eventName','params','page','description'])
       if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key=>!allowed.includes(key))) throw new DashboardAccessError('DASHBOARD_INVALID_INPUT','存在未支持的请求字段',400)
       if ('dataQuery' in body) {
         const q = body.dataQuery
@@ -115,7 +123,7 @@ export function dashboardRouter(prefix = '/api/v1/dashboard') {
       return body
     })
     .onAfterHandle(async ({request, set}) => {
-      if (!isDashboard(request) || request.method === 'OPTIONS' || completedAudit.has(request)) return
+      if (!matchesRequest(request) || request.method === 'OPTIONS' || completedAudit.has(request)) return
       completedAudit.add(request)
       const access = accessByRequest.get(request)
       const rule = category(request)
@@ -127,7 +135,7 @@ export function dashboardRouter(prefix = '/api/v1/dashboard') {
       }
     })
     .onError(({request, error, code, set}) => {
-      if (!isDashboard(request)) return
+      if (!matchesRequest(request)) return
       set.headers['cache-control'] = 'no-store'
       if (error instanceof DashboardAccessError) {
         set.status = error.status

@@ -20,7 +20,8 @@ import {resumeWorkspaceActions} from '@/store/resumeWorkspaceStore'
 import {useSourceResumeStore} from '@/store/sourceResumeStore'
 import {sourceResumeApi} from '@/services/sourceResume'
 import {apiClient} from '@/services/api'
-import {useLandingFlowStore} from '@/store/landingFlowStore'
+import {resumeApi} from '@/services/resume'
+import {useLandingFlowStore, type LandingJobOption} from '@/store/landingFlowStore'
 import {feedback} from '@/utils/feedback'
 import {storage} from '@/utils/storage'
 import {savePendingLandingSourceResume} from '@/utils/pending-landing-data'
@@ -41,10 +42,12 @@ import {
 } from '@/utils/shared-element-transition'
 import {
   formatLandingJobDescription,
+  getLandingPresetJobDescriptions,
   LANDING_ONBOARDING_JOB_DESCRIPTIONS,
   type LandingJobDescription,
 } from './constants/job-descriptions'
 import {
+  getLandingResumeCardJob,
   getLandingPresetResume,
   LANDING_RESUME_CARD_CONFIGS,
 } from './constants/resumes'
@@ -70,6 +73,21 @@ const ONBOARDING_QUEUE_DRAG_ACTIVATE_PX = 8
 const ONBOARDING_QUEUE_DRAG_DIRECTION_RATIO = 1.18
 const ONBOARDING_QUEUE_DRAG_PROGRESS_PER_PX = 1 / 118
 const ONBOARDING_QUEUE_SELECT_SWIPE_THRESHOLD = 48
+
+function confirmResumeProcessing(): Promise<boolean> {
+  return new Promise(resolve => {
+    feedback.modal({
+      title: '简历文件处理说明',
+      content: 'PDF 会上传至文件解析服务，MD 和 TXT 会在本机读取。选好文件后，Reffo 会将简历文字发送给 AI 服务推荐岗位。游客简历会暂存在本机，登录后会同步到账号。请先移除身份证号、住址等求职无关信息。',
+      confirmText: '继续上传',
+      cancelText: '暂不上传',
+      tone: 'guide',
+      onConfirm: () => resolve(true),
+      onCancel: () => resolve(false),
+      onClose: () => resolve(false),
+    })
+  })
+}
 const ONBOARDING_QUEUE_SNAP_LANE_INDEX = 3
 const ONBOARDING_QUEUE_INERTIA_MS = 420
 const ONBOARDING_QUEUE_SNAP_MS = 520
@@ -103,6 +121,23 @@ const ONBOARDING_JOB_CREATE_TRANSITION_MS = 1180
 // Landing onboarding uses a fixed 393px mobile canvas. Keep its card geometry
 // at the mobile scale on wider viewports so desktop only adds side gutters.
 const resolveLandingVisualScale = () => Math.min(resolveH5CardScale({amplification: 1}), 1)
+
+function isLandingJobOption(value: unknown): value is LandingJobOption {
+  if (!value || typeof value !== 'object') return false
+  const job = value as Partial<LandingJobOption>
+  return typeof job.id === 'string'
+    && typeof job.title === 'string'
+    && typeof job.company === 'string'
+    && typeof job.location === 'string'
+    && typeof job.experience === 'string'
+    && typeof job.summary === 'string'
+    && Array.isArray(job.responsibilities)
+    && job.responsibilities.every(item => typeof item === 'string')
+    && typeof job.accent === 'string'
+    && typeof job.recommendation_option_token === 'string'
+    && job.recommendation_option_token.length > 0
+}
+
 type LandingPhase = 'splash' | 'onboarding'
 type InlineLandingPhase = 'analysis' | 'result'
 type OnboardingStep = 'target' | 'experience' | 'queue'
@@ -152,8 +187,9 @@ function createOnboardingCard(
   }
 }
 
-const ONBOARDING_QUEUE_CARDS: HomeCardItem[] = LANDING_RESUME_CARD_CONFIGS.map(({seedKey, jobDescriptionId, ...card}) => {
-  const job = LANDING_ONBOARDING_JOB_DESCRIPTIONS.find(item => item.id === jobDescriptionId)
+const ONBOARDING_QUEUE_CARDS: HomeCardItem[] = LANDING_RESUME_CARD_CONFIGS.map(cardConfig => {
+  const {seedKey, jobDescriptionId: _jobDescriptionId, ...card} = cardConfig
+  const job = getLandingResumeCardJob(cardConfig)
 
   return createOnboardingCard(card.id, ONBOARDING_CARD_SEEDS[seedKey], {
     ...card,
@@ -210,14 +246,12 @@ function wait(ms: number) {
   })
 }
 
-function wrapJobIndex(index: number) {
-  const count = LANDING_ONBOARDING_JOB_DESCRIPTIONS.length
+function wrapJobIndex(index: number, count: number) {
   return ((index % count) + count) % count
 }
 
-function resolveCircularJobPosition(index: number, selectedIndex: number) {
-  const count = LANDING_ONBOARDING_JOB_DESCRIPTIONS.length
-  const forwardDistance = wrapJobIndex(index - selectedIndex)
+function resolveCircularJobPosition(index: number, selectedIndex: number, count: number) {
+  const forwardDistance = wrapJobIndex(index - selectedIndex, count)
   return forwardDistance > count / 2 ? forwardDistance - count : forwardDistance
 }
 
@@ -226,6 +260,7 @@ function resolveJobCardStyle(
   index: number,
   selectedIndex: number,
   dragOffset: number,
+  jobCount: number,
 ) {
   const collapsedFolderFrames = [
     {x: -48, y: -19, rotate: -3, scale: 0.6},
@@ -233,7 +268,7 @@ function resolveJobCardStyle(
     {x: 48, y: -22, rotate: 4, scale: 0.6},
   ]
   const collapsedFrame = collapsedFolderFrames[index] ?? collapsedFolderFrames[1]
-  const relativePosition = resolveCircularJobPosition(index, selectedIndex)
+  const relativePosition = resolveCircularJobPosition(index, selectedIndex, jobCount)
     + (dragOffset / ONBOARDING_JOB_DRAG_RANGE)
   const absoluteDistance = Math.abs(relativePosition)
   const distance = Math.min(2, absoluteDistance)
@@ -264,12 +299,7 @@ function resolveJobCardStyle(
   } as CSSProperties
 }
 
-function selectLandingResumeCard(card: HomeCardItem) {
-  if (card.queueCardKind === 'upload') {
-    useLandingFlowStore.getState().clearResume()
-    return
-  }
-
+function selectLandingPresetCard(card: HomeCardItem) {
   const preset = getLandingPresetResume(card.id)
   if (!preset) {
     useLandingFlowStore.getState().clearResume()
@@ -683,6 +713,19 @@ export default function LandingPage() {
     attachment: null,
     attachmentErrorMessage: null,
   })
+  const selectedLandingResume = useLandingFlowStore(state => state.selectedResume)
+  const recommendationStatus = useLandingFlowStore(state => state.recommendationStatus)
+  const recommendedLandingJobs = useLandingFlowStore(state => state.recommendedJobs)
+  const landingJobs: LandingJobDescription[] = selectedLandingResume?.source === 'upload'
+    ? recommendedLandingJobs
+    : selectedLandingResume?.source === 'preset'
+      ? getLandingPresetJobDescriptions(selectedLandingResume.id)
+      : LANDING_ONBOARDING_JOB_DESCRIPTIONS
+
+  useEffect(() => {
+    setSelectedJobIndex(0)
+    setJobDragOffset(0)
+  }, [selectedLandingResume?.id])
 
   const viewLandingTrackedRef = useRef(false)
 
@@ -737,6 +780,8 @@ export default function LandingPage() {
   const selectedDismissStartedAtRef = useRef<number | null>(null)
   const selectedDismissDurationMsRef = useRef(ONBOARDING_QUEUE_DISMISS_SELECTED_MAX_MS)
   const queueUploadRequestRef = useRef(0)
+  const lastUploadedResumeRef = useRef<Pick<ReturnType<typeof useLandingFlowStore.getState>,
+    'selectedResume' | 'recommendedJobs' | 'recommendationStatus' | 'recommendationError'> | null>(null)
   const queueUploadRemoveTimerRef = useRef<number | null>(null)
   const jobFolderTimerRef = useRef<number | null>(null)
   const creatingJobReturnTimerRef = useRef<number | null>(null)
@@ -879,7 +924,7 @@ export default function LandingPage() {
 
     const selectedCard = ONBOARDING_QUEUE_CARDS[resolveQueueSourceCardIndex(selectedQueueCardIndex)]
     if (selectedCard && selectedCard.queueCardKind !== 'upload') {
-      selectLandingResumeCard(selectedCard)
+      selectLandingPresetCard(selectedCard)
     }
 
     clearQueueTimers()
@@ -906,8 +951,31 @@ export default function LandingPage() {
       return
     }
 
-    if (selectedQueueDetailMode === 'upload' && !isQueueUploadComplete) {
-      return
+    if (selectedQueueDetailMode === 'upload') {
+      const flow = useLandingFlowStore.getState()
+      if (!queueUploadedFile || !flow.selectedResume || flow.selectedResume.source !== 'upload') {
+        return
+      }
+      if (flow.recommendationStatus === 'loading') {
+        return
+      }
+      if (flow.recommendationStatus !== 'ready') {
+        if (!isQueueUploadComplete) {
+          return
+        }
+        const requestId = queueUploadRequestRef.current + 1
+        queueUploadRequestRef.current = requestId
+        void runLandingUploadRecommendations(requestId).then(isReady => {
+          if (isReady && queueUploadRequestRef.current === requestId) {
+            enterQueueFolder()
+          }
+        }).catch(error => {
+          if (queueUploadRequestRef.current === requestId) {
+            feedback.error(error instanceof Error ? error.message : '岗位推荐失败，请重试')
+          }
+        })
+        return
+      }
     }
 
     clearQueueTimers()
@@ -993,7 +1061,14 @@ export default function LandingPage() {
 
     creatingJobAttachmentRequestRef.current += 1
     clearCreatingJobAttachmentProgress()
-    useLandingFlowStore.getState().startJobDescription({...draft, id: job.id})
+    useLandingFlowStore.getState().startJobDescription({
+      ...draft,
+      id: job.id,
+      source: job.recommendation_option_token ? 'dynamic' : 'preset',
+      ...(job.recommendation_option_token
+        ? {recommendationOptionToken: job.recommendation_option_token}
+        : {}),
+    })
     track('click_landing_select_job', {job_id: job.id})
     setCreatingJobDraft(draft)
     setIsReturningFromCreatingJob(false)
@@ -1024,11 +1099,29 @@ export default function LandingPage() {
       return
     }
 
-    useLandingFlowStore.getState().startJobDescription({
+    const selectedJob = landingJobs[selectedJobIndex]
+    if (!selectedJob) {
+      feedback.error('岗位信息暂不可用，请重新选择岗位')
+      return
+    }
+
+    const selectedJobDraft: JobDescriptionStepState = {
       ...creatingJobDraft,
-      id: LANDING_ONBOARDING_JOB_DESCRIPTIONS[selectedJobIndex]?.id,
+      content: formatLandingJobDescription(selectedJob),
+      companyName: selectedJob.company,
+      positionName: selectedJob.title,
+      baseLocation: selectedJob.location,
+    }
+    setCreatingJobDraft(selectedJobDraft)
+    useLandingFlowStore.getState().startJobDescription({
+      ...selectedJobDraft,
+      id: selectedJob.id,
+      source: selectedJob.recommendation_option_token ? 'dynamic' : 'preset',
+      ...(selectedJob.recommendation_option_token
+        ? {recommendationOptionToken: selectedJob.recommendation_option_token}
+        : {}),
     })
-    track('click_landing_start_generate', {job_id: LANDING_ONBOARDING_JOB_DESCRIPTIONS[selectedJobIndex]?.id})
+    track('click_landing_start_generate', {job_id: selectedJob.id})
     setIsLandingResultComplete(false)
     void runViewTransition('forward', () => {
       setInlineLandingPhase('analysis')
@@ -1066,12 +1159,7 @@ export default function LandingPage() {
     clearQueueSelectionExpandFrame()
     clearQueueDetailExitTimer()
     clearQueueFolderExitTimer()
-    if (isQueueUploading) {
-      queueUploadRequestRef.current += 1
-      setIsQueueUploading(false)
-      setQueueUploadProgress(0)
-      setQueueUploadedFile(null)
-    }
+    stopUploadWork()
     setIsQueueDetailLeaving(true)
     setIsQueueDetailRestored(false)
     setIsQueueSelectionExpanded(true)
@@ -1101,6 +1189,7 @@ export default function LandingPage() {
     }
 
     queueUploadRequestRef.current += 1
+    lastUploadedResumeRef.current = null
     setIsQueueUploading(false)
     setIsQueueUploadRemoving(true)
     resumeWorkspaceActions.setSourceResume('')
@@ -1116,6 +1205,53 @@ export default function LandingPage() {
     }, ONBOARDING_QUEUE_UPLOAD_REMOVE_MS)
   }
 
+  const runLandingUploadRecommendations = async (requestId: number) => {
+    const flow = useLandingFlowStore.getState()
+    const selectedResume = flow.selectedResume
+    if (!selectedResume || selectedResume.source !== 'upload') {
+      throw new Error('请重新选择已上传的简历')
+    }
+
+    const isCurrentRequest = () => queueUploadRequestRef.current === requestId
+      && useLandingFlowStore.getState().selectedResume?.id === selectedResume.id
+    flow.setRecommendationLoading()
+    setIsQueueUploading(true)
+    setIsQueueUploadComplete(false)
+    setQueueUploadProgress(100)
+
+    try {
+      const recommendation = await resumeApi.recommendLandingJobs(selectedResume.markdown, {
+        ...(selectedResume.parseId ? {resumeParseId: selectedResume.parseId} : {}),
+      })
+      if (!isCurrentRequest()) {
+        return false
+      }
+      if (!Array.isArray(recommendation.jobs)
+        || recommendation.jobs.length !== 3
+        || !recommendation.jobs.every(isLandingJobOption)) {
+        throw new Error('岗位推荐结果不完整，请重试')
+      }
+
+      useLandingFlowStore.getState().setRecommendations(recommendation.jobs)
+      setIsQueueUploadComplete(true)
+      setSelectedJobIndex(0)
+      setJobDragOffset(0)
+      return true
+    } catch (error) {
+      if (isCurrentRequest()) {
+        useLandingFlowStore.getState().setRecommendationError(
+          error instanceof Error ? error.message : '岗位推荐失败，请重试',
+        )
+        setIsQueueUploadComplete(true)
+      }
+      throw error
+    } finally {
+      if (isCurrentRequest()) {
+        setIsQueueUploading(false)
+      }
+    }
+  }
+
   const handleQueueResumeUpload = async () => {
     if (
       queueMotionPhase !== 'detail'
@@ -1127,6 +1263,9 @@ export default function LandingPage() {
       return
     }
 
+    const acknowledged = await confirmResumeProcessing()
+    if (!acknowledged) return
+
     const requestId = queueUploadRequestRef.current + 1
     queueUploadRequestRef.current = requestId
 
@@ -1135,6 +1274,7 @@ export default function LandingPage() {
         allowGuest: true,
         isActive: () => queueUploadRequestRef.current === requestId,
         onFileSelected: selectedFile => {
+          if (queueUploadRequestRef.current !== requestId) return
           setQueueUploadedFile({
             ...selectedFile,
             sizeLabel: formatResumeFileSize(selectedFile.size),
@@ -1142,7 +1282,9 @@ export default function LandingPage() {
           setQueueUploadProgress(0)
           setIsQueueUploading(true)
         },
-        onProgress: setQueueUploadProgress,
+        onProgress: progress => {
+          if (queueUploadRequestRef.current === requestId) setQueueUploadProgress(progress)
+        },
       })
 
       if (!parsedFile || queueUploadRequestRef.current !== requestId) {
@@ -1169,36 +1311,57 @@ export default function LandingPage() {
         ...(parsedFile.parseId ? {parseId: parsedFile.parseId} : {}),
       })
 
-      if (apiClient.getAuthToken()) {
-        const savedSourceResume = await sourceResumeApi.saveSourceResume({
-          title: parsedFile.name,
-          resume_markdown: parsedFile.extractedText,
-          source_type: 'file',
-          ...(parsedFile.parseId ? {parse_id: parsedFile.parseId} : {}),
-          original_file_name: parsedFile.name,
-        })
-        await useSourceResumeStore.getState().setLatestSourceResume(savedSourceResume)
-      } else {
-        const now = new Date().toISOString()
-        await savePendingLandingSourceResume({
-          id: `landing-source-${Date.now()}`,
-          title: parsedFile.name,
-          resumeMarkdown: parsedFile.extractedText,
-          sourceType: 'file',
-          ...(parsedFile.parseId ? {parseId: parsedFile.parseId} : {}),
-          originalFileName: parsedFile.name,
-          sourcePath: parsedFile.path,
-          sizeBytes: parsedFile.size,
-          createdAt: now,
-          updatedAt: now,
-        })
+      void (async () => {
+        if (apiClient.getAuthToken()) {
+          const savedSourceResume = await sourceResumeApi.saveSourceResume({
+            title: parsedFile.name,
+            resume_markdown: parsedFile.extractedText,
+            source_type: 'file',
+            ...(parsedFile.parseId ? {parse_id: parsedFile.parseId} : {}),
+            original_file_name: parsedFile.name,
+          })
+          await useSourceResumeStore.getState().setLatestSourceResume(savedSourceResume)
+        } else {
+          const now = new Date().toISOString()
+          await savePendingLandingSourceResume({
+            id: `landing-source-${Date.now()}`,
+            title: parsedFile.name,
+            resumeMarkdown: parsedFile.extractedText,
+            sourceType: 'file',
+            ...(parsedFile.parseId ? {parseId: parsedFile.parseId} : {}),
+            originalFileName: parsedFile.name,
+            sourcePath: parsedFile.path,
+            sizeBytes: parsedFile.size,
+            createdAt: now,
+            updatedAt: now,
+          })
+        }
+      })().catch(error => {
+        console.warn('[LandingPage] Resume history persistence failed; continuing with the selected upload:', error)
+      })
+
+      if (queueUploadRequestRef.current !== requestId) {
+        return
       }
 
-      setIsQueueUploadComplete(true)
-      setIsQueueUploadRemoving(false)
-      feedback.success(`${parsedFile.name} 已上传`)
+      try {
+        const ready = await runLandingUploadRecommendations(requestId)
+        if (!ready || queueUploadRequestRef.current !== requestId) {
+          return
+        }
+        setIsQueueUploadComplete(true)
+        setIsQueueUploadRemoving(false)
+        feedback.success(`${parsedFile.name} 已上传`)
+      } catch (error) {
+        if (queueUploadRequestRef.current !== requestId) {
+          return
+        }
+        setIsQueueUploadComplete(true)
+        setIsQueueUploadRemoving(false)
+        feedback.error(error instanceof Error ? error.message : '岗位推荐失败，请打开岗位文件夹重试')
+      }
     } catch (error) {
-      if (isResumeFileUploadCancelled(error)) {
+      if (queueUploadRequestRef.current !== requestId || isResumeFileUploadCancelled(error)) {
         return
       }
 
@@ -1328,13 +1491,39 @@ export default function LandingPage() {
     queueAnimationFrameRef.current = window.requestAnimationFrame(tick)
   }
 
+  const stopUploadWork = () => {
+    queueUploadRequestRef.current += 1
+    if (!isQueueUploading) return
+    setIsQueueUploading(false)
+    const flow = useLandingFlowStore.getState()
+    if (flow.selectedResume?.source === 'upload') {
+      flow.setRecommendationError('岗位推荐未完成，可再次下滑重试')
+      setIsQueueUploadComplete(true)
+    } else {
+      setQueueUploadProgress(0)
+      setQueueUploadedFile(null)
+    }
+  }
+
   const selectQueueCardAtProgress = (progress: number) => {
     const cursor = Math.floor(progress)
     const selectedCardIndex = resolveQueueFlowCardIndex(cursor, ONBOARDING_QUEUE_SNAP_LANE_INDEX)
     const selectedCard = ONBOARDING_QUEUE_CARDS[resolveQueueSourceCardIndex(selectedCardIndex)]
 
-    if (selectedCard) {
-      selectLandingResumeCard(selectedCard)
+    const flow = useLandingFlowStore.getState()
+    if (selectedCard?.queueCardKind === 'upload') {
+      if (lastUploadedResumeRef.current && flow.selectedResume?.source !== 'upload') {
+        useLandingFlowStore.setState({...lastUploadedResumeRef.current, selectedJob: null, source: 'landing'})
+      } else if (flow.selectedResume?.source !== 'upload') {
+        flow.clearResume()
+      }
+    } else if (selectedCard) {
+      stopUploadWork()
+      if (flow.selectedResume?.source === 'upload') {
+        const {selectedResume, recommendedJobs, recommendationStatus, recommendationError} = useLandingFlowStore.getState()
+        lastUploadedResumeRef.current = {selectedResume, recommendedJobs, recommendationStatus, recommendationError}
+      }
+      selectLandingPresetCard(selectedCard)
     }
 
     queueProgressRef.current = progress
@@ -1508,6 +1697,7 @@ export default function LandingPage() {
       setIsQueueUploading(false)
       setQueueUploadProgress(0)
       setQueueUploadedFile(null)
+      lastUploadedResumeRef.current = null
       setSelectedJobIndex(0)
       setJobDragOffset(0)
       setIsJobFolderRestored(false)
@@ -1805,7 +1995,10 @@ export default function LandingPage() {
         if (jobDrag?.isDragging && isHorizontalJobSwipe) {
           event.preventDefault?.()
           event.stopPropagation?.()
-          setSelectedJobIndex(currentIndex => wrapJobIndex(currentIndex + (deltaX < 0 ? 1 : -1)))
+          setSelectedJobIndex(currentIndex => wrapJobIndex(
+            currentIndex + (deltaX < 0 ? 1 : -1),
+            landingJobs.length,
+          ))
         }
 
         setJobDragOffset(0)
@@ -1962,7 +2155,7 @@ export default function LandingPage() {
     const canActivateQueueUpload = queueMotionPhase === 'detail'
       && isQueueUploadPending
       && !isQueueUploading
-    const shouldShowDetailProgress = selectedQueueDetailMode === 'resume' || isQueueUploadComplete
+    const shouldShowDetailProgress = selectedQueueDetailMode === 'resume' || (isQueueUploadComplete && recommendationStatus === 'ready')
     const landingFolderOriginOffset = resolveLandingFolderOriginOffset(landingVisualScale)
     const queueCycleStyle = isQueueStep
       ? ({
@@ -2268,16 +2461,17 @@ export default function LandingPage() {
                 </View>
                 <View className='reffo-landing-onboarding__target-folder-back' />
                 <View className='reffo-landing-onboarding__target-files'>
-                  {LANDING_ONBOARDING_JOB_DESCRIPTIONS.map((file, index) => {
+                  {landingJobs.map((file, index) => {
                     const isSelectedJob = index === selectedJobIndex
-                    const jobCardStyle = resolveJobCardStyle(file, index, selectedJobIndex, jobDragOffset)
+                    const jobCardStyle = resolveJobCardStyle(file, index, selectedJobIndex, jobDragOffset, landingJobs.length)
+                    const jobCardStyleId = file.cardStyleId ?? ['software', 'product', 'custom'][index] ?? file.id
 
                     return (
                     <View
                       key={file.id}
                       className={classNames(
                         'reffo-landing-onboarding__target-file',
-                        `reffo-landing-onboarding__target-file--${file.id}`,
+                        `reffo-landing-onboarding__target-file--${jobCardStyleId}`,
                         {'reffo-landing-onboarding__target-file--selected': isSelectedJob},
                       )}
                       data-job-id={file.id}
@@ -2348,7 +2542,7 @@ export default function LandingPage() {
                   <Text className='reffo-landing-onboarding__target-folder-label'>可投递的岗位</Text>
                   <View className='reffo-landing-onboarding__target-folder-count'>
                     <Text className='reffo-landing-onboarding__target-folder-count-value'>
-                      {LANDING_ONBOARDING_JOB_DESCRIPTIONS.length}
+                    {landingJobs.length}
                     </Text>
                     <Text className='reffo-landing-onboarding__target-folder-count-label'>份岗位描述</Text>
                   </View>
@@ -2477,7 +2671,7 @@ export default function LandingPage() {
           <View className='reffo-landing-onboarding__queue-guidance'>
             <Text>
               {isSelectedUploadCard
-                ? '已经准备好了简历？可以上传自己的简历以开始。'
+                ? '支持 PDF、MD、TXT。选好文件后，AI 会根据你的简历推荐岗位。'
                 : '简历还没准备好？可以选择一位虚构的求职者以开始。'}
             </Text>
           </View>
@@ -2488,7 +2682,9 @@ export default function LandingPage() {
           <View className='reffo-landing-onboarding__queue-detail-guidance'>
             <Text>
               {selectedQueueDetailMode === 'upload'
-                ? '上传的信息越详细，reffo 就能为您生成一份与目标职位越契合的简历。'
+                ? recommendationStatus === 'failed'
+                  ? '已保留上传的简历，下滑即可重新生成岗位。'
+                  : '请只提交完成优化所需的信息，上传内容会用于简历解析和本次岗位匹配。'
                 : '选中求职者后，恭喜你现在已经准备好进入下一步！'}
             </Text>
           </View>
@@ -2536,7 +2732,8 @@ export default function LandingPage() {
         && isQueueUploadPending
         && (isQueueSelectionDetail || isQueueDetailLeaving) ? (
           <View className='reffo-landing-onboarding__queue-upload-instruction' aria-busy={isQueueUploading}>
-            <Text>{isQueueUploading ? '正在读取简历...' : '上传文件以下一步'}</Text>
+            <Text>{!isQueueUploading ? '上传文件以下一步' : selectedLandingResume?.source !== 'upload'
+              ? '正在读取简历...' : '正在生成推荐岗位...'}</Text>
           </View>
         ) : null}
 

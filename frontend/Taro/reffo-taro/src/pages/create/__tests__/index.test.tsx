@@ -15,6 +15,7 @@ import {saveLatestResultSession} from '@/utils/result-session'
 import CreatePage from '../index'
 import {usePageModel} from '../usePageModel'
 import LandingAnalysisPageView from '@/pages/landing-analysis/PageView.h5'
+import {GENERATION_PRESENTATION_DURATION_MS} from '../constants/generationPresentation'
 import {RequestError} from '@/utils/request'
 
 const defaultProcessResult = {
@@ -361,24 +362,26 @@ describe('CreatePage', () => {
     }
     const resumeParseId = '33333333-3333-4333-8333-333333333333'
     const jdParseId = '44444444-4444-4444-8444-444444444444'
-    const selectedLandingResume = '# 小A\n\n## 项目经历\n- Landing 预设简历内容'
+    const selectedLandingResume = '# 小林\n\n## 项目经历\n- 使用 React 开发页面并参与接口联调'
     const deferred = createDeferredPromise<typeof defaultProcessResult.analysis>()
     mockAnalyzeResume.mockReturnValue(deferred.promise)
     mockGetLatestSourceResume.mockResolvedValue(existingSourceResume)
     await useSourceResumeStore.getState().setLatestSourceResume(existingSourceResume)
+    useLandingFlowStore.getState().selectResume({
+      source: 'preset',
+      id: 'landing-resume-engineer',
+      parseId: resumeParseId,
+      title: '小林的体验简历',
+      markdown: selectedLandingResume,
+    })
     useLandingFlowStore.getState().startJobDescription({
+      id: 'engineer-software',
+      source: 'preset',
       parseId: jdParseId,
       content: '负责核心产品体验优化',
       companyName: 'reffo 科技',
-      positionName: 'UX 设计师',
+      positionName: '初级前端工程师',
       baseLocation: '上海',
-    })
-    useLandingFlowStore.getState().selectResume({
-      source: 'preset',
-      id: 'landing-resume-design',
-      parseId: resumeParseId,
-      title: '小A的体验简历',
-      markdown: selectedLandingResume,
     })
     mockUseRouter.mockReturnValue({params: {autoGenerate: '1'}})
 
@@ -397,9 +400,30 @@ describe('CreatePage', () => {
       expect(mockNavigateTo).toHaveBeenCalledWith({
         url: '/pages/landing-result/index',
       })
-      expect(mockMatchResume).toHaveBeenCalledWith(defaultProcessResult.analysis, expect.any(String), {landing: true, resumeParseId, jdParseId})
+      expect(mockMatchResume).toHaveBeenCalledWith(defaultProcessResult.analysis, {presetJdId: 'engineer-software'}, {landing: true, resumeParseId, jdParseId})
       expect(mockSaveLatestResultSession).toHaveBeenCalledWith(expect.objectContaining({context: expect.objectContaining({resumeParseId, jdParseId})}))
-    }, {timeout: 3500})
+    }, {timeout: GENERATION_PRESENTATION_DURATION_MS + 2500})
+  })
+
+  test('上传简历选岗后进行完整分析，再用选中岗位的令牌匹配并保存结果上下文', async () => {
+    const analysis = defaultProcessResult.analysis
+    const recommendationOptionToken = 'a'.repeat(64)
+    const flow = useLandingFlowStore.getState()
+    flow.selectResume({source: 'upload', id: 'landing-upload', title: '示例.md', markdown: '# 示例\n维护经营指标和 SQL 看板'})
+    flow.startJobDescription({
+      source: 'dynamic', id: 'dynamic-horizontal', recommendationOptionToken,
+      content: '负责数据产品的需求沟通与功能验收', companyName: '岗位样例', positionName: '数据产品运营', baseLocation: '未限定',
+    })
+    mockUseRouter.mockReturnValue({params: {autoGenerate: '1'}})
+    await renderPage()
+    await waitFor(() => expect(mockSaveLatestResultSession).toHaveBeenCalledWith(expect.objectContaining({
+      context: expect.objectContaining({recommendationOptionToken, position: '数据产品运营'}),
+    })))
+    expect(mockAnalyzeResume).toHaveBeenCalledTimes(1)
+    expect(mockAnalyzeResume).toHaveBeenCalledWith('# 示例\n维护经营指标和 SQL 看板', {landing: true})
+    expect(mockAnalyzeResume.mock.invocationCallOrder[0]).toBeLessThan(mockMatchResume.mock.invocationCallOrder[0])
+    expect(mockMatchResume).toHaveBeenCalledWith(analysis, {recommendationOptionToken}, {landing: true})
+    expect(mockSaveLatestResultSession.mock.calls[0][0].context).not.toHaveProperty('presetJdId')
   })
 
   test('教程分析网络失败后保留选择并仅在点击重新生成时重试', async () => {
@@ -486,7 +510,7 @@ describe('CreatePage', () => {
 
       await waitFor(() => {
         expect(onComplete).toHaveBeenCalledTimes(1)
-      })
+      }, {timeout: GENERATION_PRESENTATION_DURATION_MS + 2500})
       expect(mockAnalyzeResume).toHaveBeenCalledTimes(2)
       expect(mockMatchResume).toHaveBeenCalledTimes(1)
       expect(mockMatchResume).toHaveBeenCalledWith(
@@ -731,7 +755,7 @@ describe('CreatePage', () => {
       expect(mockNavigateTo).toHaveBeenCalledWith({
         url: `/pages/result/index?id=JD2026101300001&jobId=${DEFAULT_GENERATION_TASK_ID}`,
       })
-    }, {timeout: 3500})
+    }, {timeout: GENERATION_PRESENTATION_DURATION_MS + 2500})
 
     await waitFor(() => {
       expect(screen.getByText('开始生成最佳简历')).toBeTruthy()
@@ -813,7 +837,7 @@ describe('CreatePage', () => {
       expect(mockNavigateTo).toHaveBeenCalledWith({
         url: `/pages/result/index?id=JD2026101300001&jobId=${DEFAULT_GENERATION_TASK_ID}`,
       })
-    }, {timeout: 3500})
+    }, {timeout: GENERATION_PRESENTATION_DURATION_MS + 2500})
   })
 
   test('第二步提交后应先进入 AI 分析态并展示关键信息', async () => {
@@ -926,7 +950,7 @@ describe('CreatePage', () => {
       expect(mockNavigateTo).toHaveBeenCalledWith({
         url: `/pages/result/index?id=JD2026101300001&jobId=${DEFAULT_GENERATION_TASK_ID}`,
       })
-    }, {timeout: 3500})
+    }, {timeout: GENERATION_PRESENTATION_DURATION_MS + 2500})
   })
 
   test('分析态取消后应取消任务且不跳转结果页', async () => {

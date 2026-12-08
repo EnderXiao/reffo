@@ -28,3 +28,5 @@ node shared/sync-resume-actions.mjs --check
 ```
 
 新生成请求声明 `x-reffo-completion-schema: resume-completion-v3`。填写状态、来源证明状态及结果确认状态分别保存；未填必要字段或未确认的结果不能因局部填写而自动放行。下载使用同一版本的共享安全投影，省略填写提示、未填分句及其依赖结果，保留编辑稿。
+
+`job-analysis.ts` 是岗位要求准入、分析展示筛选及评分状态的共享规则。修改后执行 `node shared/sync-job-analysis.mjs --write`，用 `node shared/sync-job-analysis.mjs --check` 验证两端一致。
