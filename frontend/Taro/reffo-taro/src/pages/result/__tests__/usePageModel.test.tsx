@@ -1,16 +1,16 @@
 import {useAuthStore} from '@/store/authStore'
 import {act, renderHook, waitFor} from '@testing-library/react'
 import {afterEach, beforeEach, describe, expect, jest, test} from '@jest/globals'
-import {useRouter} from '@tarojs/taro'
+import {useRouter, useDidHide, useDidShow} from '@tarojs/taro'
 import {resumeApi} from '@/services/resume'
 import {resumeHistoryApi} from '@/services/resumeHistory'
 import {getPublicRuntimeConfig} from '@/services/runtime-config'
 import {RequestError} from '@/utils/httpTransport'
 import {
   generationTasksApi,
-  subscribeGenerationTaskEvents,
+  retainGenerationTaskSync,
   type GenerationTask,
-  type GenerationTaskStreamHandlers,
+  type GenerationTaskSyncOptions,
 } from '@/services/backgroundGeneration'
 import {useResumeWorkspaceStore} from '@/store/resumeWorkspaceStore'
 import {useHistoryStore} from '@/store/historyStore'
@@ -52,9 +52,14 @@ jest.mock('@/services/resume', () => ({
 jest.mock('@/services/backgroundGeneration', () => ({
   generationTasksApi: {
     get: jest.fn(),
+    result: jest.fn(),
+    claim: jest.fn(),
     action: jest.fn(),
   },
-  subscribeGenerationTaskEvents: jest.fn(() => jest.fn()),
+  getGenerationGuestToken: jest.fn(() => null),
+  getGenerationTaskSessionKey: jest.fn((principal = 'user') => principal === 'guest' ? 'anonymous|guest:guest-token' : 'user:test-user'),
+  retainGenerationTaskSync: jest.fn(() => jest.fn()),
+  reconcileGenerationTasks: jest.fn(async () => []),
 }))
 
 jest.mock('@/utils/result-session', () => ({
@@ -69,7 +74,7 @@ jest.mock('@/shared/routing', () => ({
   usePageRoute: () => ({
     params: {},
     path: '/pages/result/index',
-    readString: (key: string) => key === 'id' ? mockResultId : key === 'jobId' ? mockJobId : null,
+    readString: (key: string) => key === 'id' ? mockResultId : key === 'jobId' ? mockJobId : key === 'taskPrincipal' ? 'user' : null,
     readBoolean: () => false,
     readNumber: () => null,
   }),
@@ -135,6 +140,11 @@ function createGenerationTask(overrides: Partial<GenerationTask> = {}): Generati
     id: '11111111-1111-4111-8111-111111111111',
     status: 'running',
     stage: 'matching',
+    substage: 'matching',
+    progress: {analysis: 'done', matching: 'generating', optimized: 'pending', interview: 'pending'},
+    version: 1,
+    result_revision: 1,
+    resume_ready: false,
     background: false,
     read_at: null,
     confirmed_at: null,
@@ -297,15 +307,20 @@ describe('Result usePageModel workspace generation state', () => {
       },
     }
     let currentHistory = analysisOnlyHistory
-    let streamHandlers: GenerationTaskStreamHandlers | null = null
+    let taskConsumer: ((task: GenerationTask) => void) | null = null
     mockResultId = historyId
     mockJobId = taskId
     jest.spyOn(useHistoryStore.getState(), 'loadHistory').mockImplementation(async () => currentHistory)
     jest.mocked(generationTasksApi.get).mockResolvedValue(createGenerationTask({id: taskId, history_id: historyId}))
-    jest.mocked(subscribeGenerationTaskEvents).mockImplementation(handlers => {
-      streamHandlers = handlers
+    jest.mocked(retainGenerationTaskSync).mockImplementation((options: GenerationTaskSyncOptions) => {
+      expect(options.principal).toBe('user')
+      taskConsumer = options.onTask
       return jest.fn()
     })
+    jest.mocked(generationTasksApi.result).mockImplementation(async () => ({
+      task: createGenerationTask({id: taskId, history_id: historyId, result_revision: currentHistory === analysisOnlyHistory ? 1 : 2, version: currentHistory === analysisOnlyHistory ? 1 : 2, progress: currentHistory.progress}),
+      history: currentHistory,
+    }))
 
     const {result} = renderHook(() => usePageModel())
 
@@ -317,16 +332,20 @@ describe('Result usePageModel workspace generation state', () => {
         interview: 'pending',
       })
     })
+    expect(result.current.loading).toBe(false)
     expect(result.current.result?.analysis).toEqual(analysis)
     expect(resumeApi.matchResume).not.toHaveBeenCalled()
     expect(resumeApi.generateOptimizedResume).not.toHaveBeenCalled()
 
     currentHistory = matchingDoneHistory
     await act(async () => {
-      streamHandlers?.onTask(createGenerationTask({
+      taskConsumer?.(createGenerationTask({
         id: taskId,
         history_id: historyId,
         stage: 'optimized',
+        result_revision: 2,
+        version: 2,
+        progress: {analysis: 'done', matching: 'done', optimized: 'generating', interview: 'pending'},
         updated_at: '2026-10-13T12:00:03.000Z',
       }))
       await Promise.resolve()
@@ -715,7 +734,7 @@ describe('Result usePageModel workspace generation state', () => {
     expect(result.current.result?.optimized.completion_edit?.baseRevision).toBe(1)
     expect(result.current.result?.optimized.completion_document?.revision).toBe(2)
     await act(async () => { await result.current.handleSave() })
-    expect(update.mock.calls[0][1].processResult?.optimized.completion_edit?.baseRevision).toBe(1)
+    expect(update.mock.calls[0]?.[1].processResult?.optimized?.completion_edit?.baseRevision).toBe(1)
     expect(result.current.saved).toBe(true)
     expect(result.current.result?.optimized.completion_edit).toBeUndefined()
   })
@@ -739,7 +758,7 @@ describe('Result usePageModel workspace generation state', () => {
     expect(savePendingLandingHistory).toHaveBeenCalledTimes(2)
     const pending = jest.mocked(savePendingLandingHistory).mock.calls[1][0]
     expect(pending.id).toBe('landing-v2')
-    expect(pending.processResult?.optimized.completion_edit).toMatchObject({baseRevision: 0, operations: [first.operation, second.operation]})
+    expect(pending.processResult?.optimized?.completion_edit).toMatchObject({baseRevision: 0, operations: [first.operation, second.operation]})
     expect(result.current.result?.optimized.completion_edit?.operations).toHaveLength(2)
     expect(add).not.toHaveBeenCalled()
     expect(update).not.toHaveBeenCalled()
@@ -761,7 +780,7 @@ describe('Result usePageModel workspace generation state', () => {
 
     await act(async () => { await expect(result.current.handleSave()).resolves.toBe('history-v2') })
     expect(addHistory).toHaveBeenCalledTimes(1)
-    expect(addHistory.mock.calls[0]?.[0].processResult?.optimized.completion_edit).toMatchObject({
+    expect(addHistory.mock.calls[0]?.[0].processResult?.optimized?.completion_edit).toMatchObject({
       documentId: base.documentId, baseRevision: base.revision, operations: [first.operation],
     })
     expect(result.current.result?.optimized).not.toHaveProperty('completion_edit')
@@ -802,12 +821,12 @@ describe('Result usePageModel workspace generation state', () => {
       documentId: base.documentId, baseRevision: first.document.revision, operations: [second.operation],
     })
     expect(result.current.saved).toBe(false)
-    expect(addHistory.mock.calls[0]?.[0].processResult?.optimized.completion_edit?.operations).toEqual([first.operation])
+    expect(addHistory.mock.calls[0]?.[0].processResult?.optimized?.completion_edit?.operations).toEqual([first.operation])
     expect(updateHistory).not.toHaveBeenCalled()
 
     await act(async () => { await expect(result.current.handleSave()).resolves.toBe('history-v2') })
     expect(updateHistory).toHaveBeenCalledTimes(1)
-    expect(updateHistory.mock.calls[0][1].processResult?.optimized.completion_edit).toEqual({
+    expect(updateHistory.mock.calls[0]?.[1].processResult?.optimized?.completion_edit).toEqual({
       documentId: base.documentId, baseRevision: first.document.revision, operations: [second.operation],
     })
     expect(result.current.result?.optimized).not.toHaveProperty('completion_edit')
@@ -879,7 +898,7 @@ describe('结构化填写自动远端提交', () => {
     const save = jest.spyOn(useHistoryStore.getState(), 'addHistory').mockImplementation(async history => {
       requests.push(history)
       if (requests.length === 1) throw new Error('网络不可用')
-      const submitted = history.processResult!.optimized.completion_document!
+      const submitted = history.processResult!.optimized!.completion_document!
       const stored = {...history, id: 'history-automatic', commitAck: {commit_id: history.completionCommit!.commitId,
         document_id: submitted.documentId, revision: submitted.revision}}
       useHistoryStore.setState({histories: [stored]})
@@ -1151,7 +1170,7 @@ describe('未完成历史详情页', () => {
     const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     const historyId = 'JD-incomplete-0001'
     mockResultId = historyId
-    mockJobId = '22222222-2222-4222-8222-222222222222'
+    mockJobId = null
     jest.mocked(getLatestResultSession).mockResolvedValue(null)
     const history = {
       id: historyId, name: '', company: '小米', position: '前端工程师',

@@ -5,7 +5,7 @@ import {getPublicRuntimeConfig} from '@/services/runtime-config'
 import {strategyResultExcerpts} from '@/shared/resume-strategy'
 import {hasLinkedCompletion, isCompletionV4, normalizeCompletionDocument, serializeDraft, validateCompletionDocument, type CompletionEditJournal, type CompletionOperation, type ResumeCompletionDocument} from '@/shared/resume-completion'
 import {useCallback, useEffect, useRef, useState} from 'react'
-import Taro from '@tarojs/taro'
+import Taro, {useDidHide, useDidShow} from '@tarojs/taro'
 import {resumeApi} from '@/services/resume'
 import {useHistoryStore} from '@/store/historyStore'
 import {
@@ -33,12 +33,17 @@ import {useAuthStore} from '@/store/authStore'
 import {toHistoryCardItem} from '../index/model/homeCardData'
 import {
   generationTasksApi,
-  subscribeGenerationTaskEvents,
+  retainGenerationTaskSync,
+  getGenerationGuestToken,
+  getGenerationTaskSessionKey,
+  type GenerationTaskPrincipal,
   type GenerationTask,
 } from '@/services/backgroundGeneration'
 import {useBackgroundGenerationStore} from '@/store/backgroundGenerationStore'
+import {clearGuestGenerationSession} from '@/services/guestGenerationSession'
 import {interviewNeedsRefresh, upgradeInterviewPresentation} from './model/interviewReferences'
 import {mergeAuthoritativeReview} from './model/actionReviewState'
+import {getGenerationFailureStage, isNewGenerationResultRevision, isPersistedGenerationHistoryId, mergeGenerationSnapshotResult} from './model/generationSnapshot'
 import {historyCompletionBaseline, resolveHistorySession, resultSnapshotKey, sameCompletionState} from './model/completionSession'
 import {acknowledgeCompletionEdits, appendCompletionEdits, rebaseCompletionEdits} from './model/completionJournal'
 
@@ -56,7 +61,7 @@ const PENDING_PROGRESS: LatestResultSessionProgress = {
   interview: 'pending',
 }
 
-const EMPTY_INTERVIEW = {
+const EMPTY_INTERVIEW: ProcessResult['interview'] = {
   questions: [],
   story_recommendations: [],
   follow_up_questions: [],
@@ -78,6 +83,10 @@ function normalizeInterviewResult(result: Partial<ProcessResult>) {
       : [],
   }
 }
+
+const EMPTY_ANALYSIS: ProcessResult['analysis'] = {quality_score: 0, strengths: [], weaknesses: [], suggestions: [], capability_summary: '', structured_resume: {personal_info: {name: ''}, education: [], experience: [], projects: [], skills: {hard_skills: [], soft_skills: []}}}
+
+const EMPTY_MATCHING: ProcessResult['matching'] = {match_score: null, hard_requirements_match: [], skill_match: {matched_skills: [], missing_skills: [], match_percentage: 0}, experience_match: {years_required: 0, years_actual: 0, relevant_experience: [], match_percentage: 0}, optimization_suggestions: []}
 
 function getDefaultProgress(result: Partial<ProcessResult> | null): LatestResultSessionProgress {
   if (!result) {
@@ -189,7 +198,7 @@ function buildResultFromHistory(history: ResumeHistory): ProcessResult {
     optimized: {
       ...(storedOptimized ?? fallback.optimized),
       optimized_resume: optimizedContent,
-      changes_summary: strategyResultExcerpts(storedOptimized?.strategy_review, optimizedContent),
+      changes_summary: storedOptimized?.change_manifest ? changeManifestDescriptions(storedOptimized.change_manifest) : strategyResultExcerpts(storedOptimized?.strategy_review, optimizedContent),
     },
     interview: normalizeInterviewResult(stored ?? {}),
   }
@@ -202,20 +211,6 @@ function buildContextFromHistory(history: ResumeHistory): LatestResultSessionCon
     resumeContent: history.resumeContent,
     jdContent: history.jdContent,
   }
-}
-
-function getTaskGenerationStatus(task: GenerationTask): ActiveGenerationStatus {
-  if (task.stage === 'analysis') return 'analyzing'
-  if (task.stage === 'matching') return 'matching'
-  if (task.stage === 'optimized') return 'optimizing'
-  return 'interviewing'
-}
-
-function getTaskProgressKey(task: GenerationTask): keyof LatestResultSessionProgress {
-  if (task.stage === 'analysis') return 'analysis'
-  if (task.stage === 'matching') return 'matching'
-  if (task.stage === 'optimized') return 'optimized'
-  return 'interview'
 }
 
 function syncWorkspaceResult(result: ProcessResult, context?: LatestResultSessionContext | null) {
@@ -273,8 +268,17 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
   const route = useRouteTransition()
   const {addHistory} = useHistoryStore()
   const enteredFromCard = pageRoute.readBoolean('fromCard')
-  const resultId = pageRoute.readString('id')
-  const generationJobId = pageRoute.readString('jobId')
+  const routeResultId = pageRoute.readString('id')
+  const resultId = isPersistedGenerationHistoryId(routeResultId) ? routeResultId : null
+  const routeGenerationJobId = pageRoute.readString('jobId')
+  const routeTaskPrincipal = pageRoute.readString('taskPrincipal') === 'guest' ? 'guest' : 'user'
+  const currentOwnerId = useAuthStore(state => state.session?.user.id)
+  const [activeGenerationJobId, setActiveGenerationJobId] = useState<string | null>(routeGenerationJobId)
+  const taskPrincipalRef = useRef<GenerationTaskPrincipal>(options.initialSession?.generationPrincipal ?? routeTaskPrincipal)
+  const generationJobId = activeGenerationJobId
+  const generationJobIdRef = useRef<string | null>(generationJobId)
+  generationJobIdRef.current = generationJobId
+  const sessionOwnerIdRef = useRef<string | undefined>(currentOwnerId)
   const [needsCompletion, setNeedsCompletion] = useState(Boolean(generationJobId))
   const enteredFromLanding = options.enteredFromLanding === true
   const initialSessionRef = useRef<LatestResultSession | null>(options.initialSession
@@ -297,7 +301,7 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
   const sessionWriteQueueRef = useRef<Promise<void>>(Promise.resolve())
   const sessionSequenceRef = useRef(initialSessionRef.current?.sessionSequence ?? 0)
   const pageEpochRef = useRef(0)
-  const ownerId = useAuthStore(state => state.session?.user.id)
+  const ownerId = currentOwnerId
   const [localCompletionAccess, setLocalCompletionAccess] = useState(false)
   const hasCompletionRemoteAccess = Boolean(ownerId || localCompletionAccess)
   useEffect(() => {
@@ -355,8 +359,15 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
   const isContinuingRef = useRef(false)
   const generationJobUnsubscribeRef = useRef<(() => void) | null>(null)
   const generationJobReadRef = useRef(false)
-  const generationTaskUpdatedAtRef = useRef('')
-  const historyRefreshQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const generationTaskVersionRef = useRef(-1)
+  const generationResultRevisionRef = useRef(-1)
+  const generationResultRefreshRef = useRef<Promise<void> | null>(null)
+  const generationResultRequestedRevisionRef = useRef(-1)
+  const localOptimizedDirtyRef = useRef(false)
+  const generationTaskRef = useRef<GenerationTask | null>(null)
+  const generationPageVisibleRef = useRef(true)
+  const generationResultEpochRef = useRef(0)
+  const generationSaveFailedRef = useRef(false)
 
   useEffect(() => () => {
     pageEpochRef.current += 1
@@ -370,6 +381,18 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
   }, [])
 
   useEffect(() => {
+    const previousOwnerId = sessionOwnerIdRef.current
+    const switchedPrincipal = previousOwnerId !== currentOwnerId
+    pageEpochRef.current += 1
+    generationResultRevisionRef.current = -1
+    generationResultRequestedRevisionRef.current = -1
+    generationTaskVersionRef.current = -1
+    generationTaskRef.current = null
+    generationResultEpochRef.current += 1
+    generationResultRefreshRef.current = null
+    generationJobReadRef.current = false
+    generationSaveFailedRef.current = false
+    generationPageVisibleRef.current = true
     continuationRef.current += 1
     isContinuingRef.current = false
     recoveryRef.current = null
@@ -379,6 +402,31 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     appliedCompletionRef.current.clear()
     savedSnapshotRef.current = null
     remoteHistoryIdRef.current = resultId
+    sessionOwnerIdRef.current = currentOwnerId
+    if (switchedPrincipal && taskPrincipalRef.current === 'user') {
+      generationPageVisibleRef.current = false
+      generationJobUnsubscribeRef.current?.()
+      generationJobUnsubscribeRef.current = null
+      generationJobIdRef.current = null
+      setActiveGenerationJobId(null)
+      latestSessionRef.current = null
+      remoteHistoryIdRef.current = null
+      setResult(null)
+      setResultContext(null)
+      setSavedHistoryId(null)
+      setSaved(false)
+      setReturnCard(null)
+      setLoading(false)
+      void route.reset(routePaths.home)
+      return
+    }
+    if (switchedPrincipal && generationJobIdRef.current && taskPrincipalRef.current === 'guest') {
+      remoteHistoryIdRef.current = null
+      setSavedHistoryId(null)
+      setSaved(false)
+      if (latestSessionRef.current) latestSessionRef.current = {...latestSessionRef.current,
+        generationPrincipal: 'guest', originHistoryId: undefined, baseHistorySnapshot: undefined, pendingHistoryCommit: undefined}
+    }
     pendingHistoryCommitRef.current = null
     requiresBaselineRefreshRef.current = false
     upgradeAttemptsRef.current.clear()
@@ -387,6 +435,23 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
 
     if (initialSession) {
       initialSessionRef.current = null
+      if (initialSession.originHistoryId && !isPersistedGenerationHistoryId(initialSession.originHistoryId)) {
+        initialSession.originHistoryId = undefined
+        initialSession.baseHistorySnapshot = undefined
+        initialSession.pendingHistoryCommit = undefined
+      }
+      if (initialSession.generationJobId) {
+        setActiveGenerationJobId(initialSession.generationJobId)
+        taskPrincipalRef.current = initialSession.generationPrincipal ?? routeTaskPrincipal
+        latestSessionRef.current = initialSession
+        sessionOwnerIdRef.current = currentOwnerId
+        setResult(initialSession.result)
+        setResultContext(initialSession.context)
+        setProgress(initialSession.progress ?? getDefaultProgress(initialSession.result))
+        syncWorkspaceResult(initialSession.result, initialSession.context)
+        setLoading(false)
+        return
+      }
       const completed = Object.values({...getDefaultProgress(initialSession.result), ...initialSession.progress}).every(status => status === 'done')
       if (initialSession.originHistoryId && completed) void loadFromLatestSession(initialSession)
       else void continueLatestSession(initialSession)
@@ -394,6 +459,15 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     }
 
     pageEpochRef.current += 1
+    if (switchedPrincipal && taskPrincipalRef.current === 'guest' && generationJobIdRef.current) {
+      setLoading(false)
+      return
+    }
+    if (routeGenerationJobId) {
+      setActiveGenerationJobId(routeGenerationJobId)
+      if (!resultId) void restoreGenerationHandoff(routeGenerationJobId)
+      return
+    }
     if (resultId) {
       generationJobUnsubscribeRef.current?.()
       generationJobUnsubscribeRef.current = null
@@ -402,7 +476,32 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     }
 
     void loadFromLatestSession()
-  }, [resultId, ownerId])
+  }, [resultId, routeGenerationJobId, ownerId])
+
+  const restoreGenerationHandoff = async (jobId: string) => {
+    const epoch = pageEpochRef.current
+    const owner = ownerRef.current
+    const principal = taskPrincipalRef.current
+    const principalKey = getGenerationTaskSessionKey(principal)
+    try {
+      const session = await getLatestResultSession()
+      if (epoch !== pageEpochRef.current || jobId !== generationJobIdRef.current || !generationPageVisibleRef.current
+        || owner !== useAuthStore.getState().session?.user.id || principalKey !== getGenerationTaskSessionKey(principal)
+        || resultRef.current || session?.generationJobId !== jobId || session.generationPrincipal !== principal
+        || session.progress?.matching !== 'done' || !session.result.analysis || !session.result.matching) return
+      // Create already read this task's matching projection. Show it while the authoritative refresh runs.
+      const handoff = {...session, result: {...session.result, interview: normalizeInterviewResult(session.result)}}
+      latestSessionRef.current = handoff
+      sessionSequenceRef.current = handoff.sessionSequence ?? 0
+      setResult(handoff.result)
+      setResultContext(handoff.context)
+      setProgress(generationTaskRef.current?.progress ?? handoff.progress!)
+      syncWorkspaceResult(handoff.result, handoff.context)
+      setLoading(false)
+    } catch {
+      // Local handoff is optional; the independent result request remains authoritative.
+    }
+  }
 
   const loadOwnedHistory = async (id: string) => {
     const epoch = pageEpochRef.current
@@ -420,164 +519,247 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     return useHistoryStore.getState().loadHistory(id, {force: true})
   }
 
-  const applyHistorySnapshot = (history: ResumeHistory) => {
-    const processResult = buildResultFromHistory(history)
-    const historyProgress = getHistoryProgress(history)
-    const context = buildContextFromHistory(history)
-    const displayHistory: ResumeHistory = {
-      ...history,
-      optimizedContent: processResult.optimized.optimized_resume,
-      processResult,
-    }
-
-    setReturnCard(toHistoryCardItem(displayHistory))
-    // 后台任务推进时会覆盖会话快照；这里必须同时刷新服务端基线，否则任务完成后的首次保存
-    // 拿不到 completionDocument，请求会缺少 expected_document 并被服务端按版本冲突拒绝。
-    latestSessionRef.current = {
-      result: processResult,
-      context,
-      progress: historyProgress,
-      originHistoryId: history.id,
-      baseHistorySnapshot: historyCompletionBaseline(history),
-    }
-    setResult(processResult)
-    setResultContext(context)
-    syncWorkspaceResult(processResult, context)
-    setProgress(historyProgress)
-    setSaved(true)
-    setSavedHistoryId(history.id)
-  }
-
-  const refreshHistorySnapshot = (id: string) => {
-    const refresh = historyRefreshQueueRef.current.catch(() => undefined).then(async () => {
-      const history = await useHistoryStore.getState().loadHistory(id, {force: true})
-      if (history) applyHistorySnapshot(history)
-    })
-    historyRefreshQueueRef.current = refresh.then(() => undefined, () => undefined)
-    return refresh
-  }
-
   const syncGenerationTaskWorkspace = (task: GenerationTask) => {
-    if (task.status === 'completed') {
+    const taskProgress = task.progress
+    if (task.status === 'cancelled') {
+      if (workspaceGenerationRunRef.current != null) resumeWorkspaceActions.cancelGeneration(workspaceGenerationRunRef.current)
+      workspaceGenerationRunRef.current = null
+      return
+    }
+    if (task.status === 'failed' && !task.resume_ready) {
+      if (workspaceGenerationRunRef.current != null) {
+        resumeWorkspaceActions.failGeneration(workspaceGenerationRunRef.current, task.error || '生成失败，请重试')
+      }
+      workspaceGenerationRunRef.current = null
+      return
+    }
+    if (taskProgress?.optimized === 'done' && (taskProgress.interview === 'done' || taskProgress.interview === 'failed' || task.status === 'completed')) {
       resumeWorkspaceActions.markGenerationCompleted()
       workspaceGenerationRunRef.current = null
       return
     }
-
-    if (task.status === 'failed' || task.status === 'cancelled') {
-      if (workspaceGenerationRunRef.current != null) {
-        if (task.status === 'failed') {
-          resumeWorkspaceActions.failGeneration(
-            workspaceGenerationRunRef.current,
-            task.error || '生成失败，请重试',
-          )
-        } else {
-          resumeWorkspaceActions.cancelGeneration(workspaceGenerationRunRef.current)
-        }
-        workspaceGenerationRunRef.current = null
-      }
-      return
-    }
-
-    const nextStatus = getTaskGenerationStatus(task)
-    if (workspaceGenerationRunRef.current == null) {
-      workspaceGenerationRunRef.current = resumeWorkspaceActions.startGeneration(nextStatus)
-    } else {
-      resumeWorkspaceActions.transitionGeneration(workspaceGenerationRunRef.current, nextStatus)
-    }
+    const substage = task.substage || task.stage
+    const nextStatus: ActiveGenerationStatus = substage === 'resume_analysis' ? 'analyzing' : substage === 'job_analysis' || substage === 'matching' ? 'matching' : substage === 'interview' ? 'interviewing' : 'optimizing'
+    if (workspaceGenerationRunRef.current == null) workspaceGenerationRunRef.current = resumeWorkspaceActions.startGeneration(nextStatus)
+    else resumeWorkspaceActions.transitionGeneration(workspaceGenerationRunRef.current, nextStatus)
   }
 
-  const consumeGenerationTask = async (task: GenerationTask, historyId: string) => {
-    if (task.id !== generationJobId || task.updated_at < generationTaskUpdatedAtRef.current) return
-    generationTaskUpdatedAtRef.current = task.updated_at
-    useBackgroundGenerationStore.getState().upsert(task)
-
-    if (task.history_id && task.history_id !== historyId) {
-      setNeedsCompletion(false)
-      return
+  const applyGenerationTaskProgress = (task: GenerationTask) => {
+    const taskProgress = task.progress
+    const currentProgress = latestSessionRef.current?.progress ?? progress
+    if (taskProgress) {
+      const nextProgress: LatestResultSessionProgress = {
+        ...currentProgress,
+        analysis: taskProgress.analysis,
+        matching: taskProgress.matching,
+        optimized: taskProgress.optimized,
+        ...(taskProgress.interview !== undefined ? {interview: taskProgress.interview} : {}),
+      }
+      setProgress(nextProgress)
+      if (latestSessionRef.current) {
+        const nextSession = {...latestSessionRef.current, progress: nextProgress, generationJobId: task.id, sessionSequence: ++sessionSequenceRef.current}
+        latestSessionRef.current = nextSession
+        void queueSessionSave(nextSession).catch(() => undefined)
+      }
+      setNeedsCompletion(Boolean(task.resume_ready && nextProgress.optimized === 'done' && !task.confirmed_at))
     }
-
+    if (task.failure?.stage === 'saving') {
+      generationSaveFailedRef.current = true
+      setCompletionSaveStatus('failed')
+    } else if (generationSaveFailedRef.current) {
+      generationSaveFailedRef.current = false
+      setCompletionSaveStatus('idle')
+    }
+    const failedStage = task.failure?.stage === 'saving'
+      ? null
+      : task.failure?.stage ?? (task.interview_failure ? 'interview' : getGenerationFailureStage(task))
+    const interviewFailure = task.interview_failure
+    setGenerationError(failedStage ? (failedStage === 'interview'
+      ? interviewFailure?.action || '面试建议生成失败，可单独重试'
+      : task.failure?.action || task.error || failedStage + '生成失败，请重试') : null)
     syncGenerationTaskWorkspace(task)
-    if (task.status === 'running' || task.status === 'completed') {
-      await refreshHistorySnapshot(historyId)
-    }
-
-    if (task.status === 'failed') {
-      const error = task.error || '生成失败，请重试'
-      const progressKey = getTaskProgressKey(task)
-      setGenerationError(error)
-      setProgress(current => ({...current, [progressKey]: 'failed'}))
-      setNeedsCompletion(false)
-      return
-    }
-
-    if (task.status === 'cancelled') {
-      setGenerationError('生成已取消')
-      setNeedsCompletion(false)
-      return
-    }
-
-    if (task.status === 'completed') {
-      setGenerationError(null)
-      setNeedsCompletion(!task.confirmed_at)
-      if (!task.read_at && !generationJobReadRef.current) {
-        generationJobReadRef.current = true
-        try {
-          const updated = await generationTasksApi.action(generationJobId!, 'read')
-          useBackgroundGenerationStore.getState().upsert(updated)
-        } catch {
-          generationJobReadRef.current = false
-          feedback.message('已读状态暂未同步，稍后可重试')
-        }
-      }
-    }
   }
 
-  const watchGenerationJob = async (historyId: string) => {
-    if (!generationJobId) return
-    const consume = (task: GenerationTask) => {
-      void consumeGenerationTask(task, historyId).catch(error => {
-        console.error('同步后台生成进度失败:', error)
-      })
+  const applyGenerationResult = (task: GenerationTask, history: ResumeHistory | null) => {
+    const epoch = pageEpochRef.current
+    const taskWithResult = task
+    const current = resultRef.current
+    const fallback = history ? buildFallbackResultFromHistory(history) : null
+    const historyResult = history?.processResult
+    const incoming: ProcessResult = {
+      analysis: historyResult?.analysis ?? current?.analysis ?? fallback?.analysis ?? EMPTY_ANALYSIS,
+      matching: historyResult?.matching ?? current?.matching ?? fallback?.matching ?? EMPTY_MATCHING,
+      optimized: {...(current?.optimized ?? {optimized_resume: '', changes_summary: [], improvement_score: 0}), ...(historyResult?.optimized ?? {}), optimized_resume: history?.optimizedContent || historyResult?.optimized?.optimized_resume || ''},
+      interview: normalizeInterviewResult(historyResult ?? current ?? {}),
     }
-
-    try {
-      consume(await generationTasksApi.get(generationJobId))
-    } catch (error) {
-      console.error('获取后台生成任务失败:', error)
+    const preserveLocalDraft = localOptimizedDirtyRef.current || editorActiveRef.current || Boolean(current?.optimized.completion_edit?.operations.length)
+    const nextResult = mergeGenerationSnapshotResult(current, incoming, preserveLocalDraft)
+    const context = history ? buildContextFromHistory(history) : latestSessionRef.current?.context
+    const taskProgress = taskWithResult.progress
+    const nextProgress = taskProgress ? {
+      ...(history?.progress ?? progress),
+      analysis: taskProgress.analysis,
+      matching: taskProgress.matching,
+      optimized: taskProgress.optimized,
+      ...(taskProgress.interview !== undefined ? {interview: taskProgress.interview} : {}),
+    } : history?.progress ?? progress
+    const taskHasOwnedHistory = Boolean(history && task.history_id && !history.id.startsWith('GUEST-') && !history.id.startsWith('JOB-'))
+    const incomingResult = nextResult
+    const preservedOptimized = current !== null && nextResult.optimized === current.optimized
+    const nextSession = {
+      ...(latestSessionRef.current ?? (context ? {context} : {})), ...(context ? {context} : {}),
+      result: incomingResult, progress: nextProgress, generationJobId: task.id,
+      generationPrincipal: taskPrincipalRef.current,
+      ...(taskHasOwnedHistory ? {originHistoryId: task.history_id} : {originHistoryId: undefined}),
+      ...(taskHasOwnedHistory && history && !preservedOptimized ? {baseHistorySnapshot: historyCompletionBaseline(history)} : {}),
+      sessionSequence: ++sessionSequenceRef.current,
+    } as LatestResultSession
+    latestSessionRef.current = nextSession
+    if (epoch !== pageEpochRef.current) return
+    setResult(incomingResult); setResultContext(context ?? null); setProgress(nextProgress); setLoading(false); syncWorkspaceResult(incomingResult, context)
+    setReturnCard(taskHasOwnedHistory && history ? toHistoryCardItem(history) : null)
+    if ((task.status === 'completed' || task.status === 'failed') && task.resume_ready && !task.read_at && !generationJobReadRef.current) {
+      generationJobReadRef.current = true
+      void generationTasksApi.action(task.id, 'read', taskPrincipalRef.current).then(updated => {
+        if (epoch !== pageEpochRef.current || task.id !== generationJobIdRef.current) return
+        consumeGenerationTask(updated)
+      }).catch(() => { if (epoch === pageEpochRef.current) generationJobReadRef.current = false })
     }
+    if (taskHasOwnedHistory && history) {
+      remoteHistoryIdRef.current = history.id
+      setSavedHistoryId(history.id)
+      const matchesHistory = sameCompletionState(incomingResult.optimized, history.processResult?.optimized)
+      setSaved(matchesHistory)
+      if (matchesHistory) savedSnapshotRef.current = resultSnapshotKey(incomingResult)
+    } else {
+      remoteHistoryIdRef.current = null
+      setSavedHistoryId(null)
+      setSaved(false)
+      savedSnapshotRef.current = null
+    }
+    setNeedsCompletion(Boolean(task.resume_ready && nextProgress.optimized === 'done' && !task.confirmed_at))
+    if (task.failure?.stage === 'saving') {
+      generationSaveFailedRef.current = true
+      setCompletionSaveStatus('failed')
+    } else if (generationSaveFailedRef.current) {
+      generationSaveFailedRef.current = false
+      setCompletionSaveStatus('idle')
+    }
+    const failedStage = task.failure?.stage === 'saving'
+      ? null
+      : task.failure?.stage ?? (task.interview_failure ? 'interview' : getGenerationFailureStage(task))
+    setGenerationError(failedStage ? (failedStage === 'interview' ? task.interview_failure?.action || '面试建议生成失败，可单独重试' : task.failure?.action || task.error || failedStage + '生成失败，请重试') : null)
+    void queueSessionSave(nextSession).catch(() => undefined)
+  }
 
-    const unsubscribe = subscribeGenerationTaskEvents({
-      onTask: consume,
-      onOpen: () => {
-        void generationTasksApi.get(generationJobId).then(consume).catch(error => {
-          console.error('校准后台生成任务失败:', error)
-        })
-      },
+  const refreshGenerationResult = (requestedRevision = -1) => {
+    const jobId = generationJobIdRef.current
+    if (!jobId || !generationPageVisibleRef.current) return Promise.resolve()
+    generationResultRequestedRevisionRef.current = Math.max(generationResultRequestedRevisionRef.current, requestedRevision)
+    if (generationResultRefreshRef.current) return generationResultRefreshRef.current
+    if (requestedRevision >= 0 && requestedRevision <= generationResultRevisionRef.current) return Promise.resolve()
+    const epoch = pageEpochRef.current
+    const generationEpoch = generationResultEpochRef.current
+    const owner = ownerRef.current
+    const principal = getGenerationTaskSessionKey(taskPrincipalRef.current)
+    const stillCurrent = () => generationPageVisibleRef.current && epoch === pageEpochRef.current
+      && generationEpoch === generationResultEpochRef.current && jobId === generationJobIdRef.current
+      && owner === useAuthStore.getState().session?.user.id && principal === getGenerationTaskSessionKey(taskPrincipalRef.current)
+    const refresh = async () => {
+      do {
+        const targetRevision = generationResultRequestedRevisionRef.current
+        const snapshot = await generationTasksApi.result(jobId, taskPrincipalRef.current)
+        if (!stillCurrent() || snapshot.task.id !== jobId) return
+        const task = snapshot.task
+        const version = task.version ?? task.result_revision ?? (Date.parse(task.updated_at) || 0)
+        const revision = task.result_revision ?? 0
+        // A newer event may have arrived while this projection was loading.
+        if (revision >= generationResultRequestedRevisionRef.current) {
+          if (version >= generationTaskVersionRef.current) {
+            generationTaskVersionRef.current = version
+            generationTaskRef.current = task
+            useBackgroundGenerationStore.getState().upsert(task)
+            applyGenerationTaskProgress(task)
+          }
+          if (snapshot.history && isNewGenerationResultRevision(generationResultRevisionRef.current, revision)) {
+            applyGenerationResult(generationTaskRef.current ?? task, snapshot.history)
+            generationResultRevisionRef.current = revision
+          }
+        }
+        if (generationResultRevisionRef.current >= generationResultRequestedRevisionRef.current
+          || targetRevision >= generationResultRequestedRevisionRef.current) break
+      } while (stillCurrent())
+    }
+    const promise = refresh().finally(() => {
+      if (generationResultRefreshRef.current === promise) generationResultRefreshRef.current = null
     })
-
-    // 手机 Safari 等环境 SSE 可能断流：轮询兜底，保证结果页后续阶段进度自己推进。
-    let stopped = false
-    const stop = () => {
-      stopped = true
-      clearInterval(pollTimer)
-    }
-    const pollTimer = setInterval(() => {
-      if (stopped) return
-      generationTasksApi.get(generationJobId).then(task => {
-        if (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled') {
-          stop()
-        }
-        consume(task)
-      }).catch(() => undefined)
-    }, 3000)
-
-    generationJobUnsubscribeRef.current?.()
-    generationJobUnsubscribeRef.current = () => {
-      unsubscribe()
-      stop()
-    }
+    generationResultRefreshRef.current = promise
+    return promise
   }
+
+  const consumeGenerationTask = (task: GenerationTask) => {
+    const activeJobId = generationJobIdRef.current
+    if (!activeJobId || task.id !== activeJobId || !generationPageVisibleRef.current) return
+    const version = task.version ?? task.result_revision ?? (Date.parse(task.updated_at) || 0)
+    if (version < generationTaskVersionRef.current) return
+    generationTaskVersionRef.current = version
+    generationTaskRef.current = task
+    useBackgroundGenerationStore.getState().upsert(task)
+    applyGenerationTaskProgress(task)
+    void refreshGenerationResult(task.result_revision ?? 0).catch(error => {
+      if (generationPageVisibleRef.current) console.error('同步统一生成结果失败:', error)
+    })
+  }
+
+  const watchGenerationJob = async () => {
+    if (!generationJobId || !generationPageVisibleRef.current) return
+    generationJobUnsubscribeRef.current?.()
+    const epoch = pageEpochRef.current
+    const generationEpoch = generationResultEpochRef.current
+    const principal = getGenerationTaskSessionKey(taskPrincipalRef.current)
+    const release = retainGenerationTaskSync({taskId: generationJobId, principal: taskPrincipalRef.current, onTask: task => {
+      if (epoch === pageEpochRef.current && generationEpoch === generationResultEpochRef.current && principal === getGenerationTaskSessionKey(taskPrincipalRef.current)) consumeGenerationTask(task)
+    }, onError: error => console.warn('后台生成流暂不可用:', error),
+    isTaskActive: task => task.id === generationJobId && (task.status === 'queued' || task.status === 'running')})
+    generationJobUnsubscribeRef.current = release
+    await refreshGenerationResult()
+  }
+
+  useEffect(() => {
+    if (generationJobId) {
+      generationResultEpochRef.current += 1
+      void watchGenerationJob().catch(error => console.warn('加载生成结果失败:', error))
+    }
+    return () => {
+      if (!generationJobId) return
+      generationResultEpochRef.current += 1
+      generationJobUnsubscribeRef.current?.()
+      generationJobUnsubscribeRef.current = null
+    }
+  }, [generationJobId, ownerId, resultId])
+
+  useDidHide(() => {
+    generationPageVisibleRef.current = false
+    generationResultEpochRef.current += 1
+    generationResultRefreshRef.current = null
+    generationJobUnsubscribeRef.current?.()
+    generationJobUnsubscribeRef.current = null
+    if (workspaceGenerationRunRef.current != null) {
+      resumeWorkspaceActions.cancelGeneration(workspaceGenerationRunRef.current)
+      workspaceGenerationRunRef.current = null
+    }
+  })
+
+  useDidShow(() => {
+    const wasVisible = generationPageVisibleRef.current
+    generationPageVisibleRef.current = true
+    // Taro also fires didShow after the mount effect. Only resume a page that was actually hidden;
+    // otherwise the first in-flight result would be invalidated and then reused by the new watcher.
+    if (generationJobId && !wasVisible) {
+      generationResultEpochRef.current += 1
+      void watchGenerationJob().catch(error => console.warn('重新加载生成结果失败:', error))
+    }
+  })
 
   const loadFromHistory = async (id: string) => {
     const epoch = pageEpochRef.current
@@ -610,18 +792,7 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
       setCompletionSaveStatus('idle')
       if (history) {
         setReturnCard(toHistoryCardItem(history))
-        const processResult: ProcessResult = history.processResult
-          ? {
-            ...history.processResult,
-            optimized: {
-              ...(history.processResult.optimized ?? {}),
-              optimized_resume: history.optimizedContent || history.processResult.optimized?.optimized_resume || '',
-              changes_summary: history.processResult.optimized?.change_manifest ? changeManifestDescriptions(history.processResult.optimized.change_manifest)
-                : strategyResultExcerpts(history.processResult.optimized?.strategy_review, history.optimizedContent),
-            },
-            interview: normalizeInterviewResult(history.processResult),
-          }
-          : buildFallbackResultFromHistory(history)
+        const processResult = buildResultFromHistory(history)
         const historyProgress = {
           ...DONE_PROGRESS,
           ...history.progress,
@@ -654,7 +825,7 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
         setSavedHistoryId(id)
 
         if (generationJobId) {
-          await watchGenerationJob(id)
+          await watchGenerationJob()
         } else {
           resumeWorkspaceActions.markGenerationCompleted()
         }
@@ -676,19 +847,25 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     try {
       let session = providedSession ?? await getLatestResultSession()
       if (epoch !== pageEpochRef.current) return
+      if (session?.originHistoryId && !isPersistedGenerationHistoryId(session.originHistoryId)) {
+        session = {...session, originHistoryId: undefined, baseHistorySnapshot: undefined, pendingHistoryCommit: undefined}
+      }
       if (session?.originHistoryId) {
         const sessionProgress = {...getDefaultProgress(session.result), ...session.progress}
         if (Object.values(sessionProgress).every(status => status === 'done')) {
           try {
             const history = await loadOwnedHistory(session.originHistoryId)
             if (epoch !== pageEpochRef.current) return
-            if (history?.processResult) session = {...session, result: upgradeInterviewPresentation(session.result, history.processResult)}
+            if (history?.processResult) session = {...session, result: upgradeInterviewPresentation(session.result, buildResultFromHistory(history))}
           } catch {
             // 展示升级读取失败时继续恢复本地稿，不触发生成。
           }
         }
       }
 
+      if (session?.originHistoryId && !isPersistedGenerationHistoryId(session.originHistoryId)) {
+        session = {...session, originHistoryId: undefined, baseHistorySnapshot: undefined, pendingHistoryCommit: undefined}
+      }
       if (session) {
         const sessionProgress = {
           ...getDefaultProgress(session.result),
@@ -701,6 +878,7 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
         }
         const nextSession = {
           ...session,
+          ...(session.generationPrincipal ? {generationPrincipal: session.generationPrincipal} : {}),
           result: sessionResult,
           progress: sessionProgress,
         }
@@ -721,7 +899,12 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
         syncWorkspaceResult(sessionResult, session.context)
         setReturnCard(null)
         setProgress(sessionProgress)
-        void continueLatestSession(nextSession)
+        if (nextSession.generationJobId) {
+          taskPrincipalRef.current = nextSession.generationPrincipal ?? routeTaskPrincipal
+          setActiveGenerationJobId(nextSession.generationJobId)
+        } else {
+          void continueLatestSession(nextSession)
+        }
       } else {
         // Taro H5 首帧 URL 可能尚未更新，pageRoute 捕获的 params 缺 id，
         // 导致误走本分支：短暂等待后从 window.location 重读 history id，
@@ -806,6 +989,12 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     let currentResult = currentSession.result
     let currentProgress = currentSession.progress || getDefaultProgress(currentSession.result)
     const initialStage = getPendingGenerationStage(currentProgress)
+
+    if (session.generationJobId || generationJobIdRef.current) {
+      setActiveGenerationJobId(session.generationJobId ?? generationJobIdRef.current)
+      isContinuingRef.current = false
+      return
+    }
 
     if (!initialStage) {
       if (!getFailedGenerationStage(currentProgress)) {
@@ -986,6 +1175,80 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     }
   }
 
+  const claimGenerationHistory = async (): Promise<string | null> => {
+    const jobId = generationJobIdRef.current
+    if (!jobId) return null
+    const targetUserId = useAuthStore.getState().session?.user.id
+    if (!targetUserId) {
+      feedback.message('登录后可保存到历史并继续编辑')
+      return null
+    }
+    const epoch = pageEpochRef.current
+    const principal = taskPrincipalRef.current
+    const userSessionKey = getGenerationTaskSessionKey('user')
+    const guestSessionKey = principal === 'guest' ? getGenerationTaskSessionKey('guest') : null
+    const stillCurrent = () => epoch === pageEpochRef.current && jobId === generationJobIdRef.current
+      && targetUserId === useAuthStore.getState().session?.user.id
+      && userSessionKey === getGenerationTaskSessionKey('user')
+      && (guestSessionKey === null || guestSessionKey === getGenerationTaskSessionKey('guest'))
+    if (principal === 'guest' && !getGenerationGuestToken()) {
+      feedback.message('访客会话已失效，请重新打开生成任务')
+      return null
+    }
+    let task = generationTaskRef.current
+    if (!task) {
+      const snapshot = await generationTasksApi.result(jobId, principal)
+      if (!stillCurrent()) return null
+      task = snapshot.task
+      generationTaskRef.current = task
+    }
+    if (!task.resume_ready || task.progress?.optimized !== 'done') {
+      feedback.message('简历正在生成中，请稍后保存')
+      return null
+    }
+    const snapshot = principal === 'guest'
+      ? await generationTasksApi.claim(jobId)
+      : await generationTasksApi.result(jobId, 'user')
+    if (!stillCurrent()) return null
+    const history = snapshot.history
+    if (snapshot.task.id !== jobId || !history || !isPersistedGenerationHistoryId(history.id)
+      || snapshot.task.history_id !== history.id) throw new Error('任务保存尚未确认，请稍后重试')
+    generationResultEpochRef.current += 1
+    generationResultRefreshRef.current = null
+    generationJobUnsubscribeRef.current?.()
+    generationJobUnsubscribeRef.current = null
+    taskPrincipalRef.current = 'user'
+    if (principal === 'guest') clearGuestGenerationSession()
+    generationTaskRef.current = snapshot.task
+    generationTaskVersionRef.current = snapshot.task.version ?? generationTaskVersionRef.current
+    useBackgroundGenerationStore.getState().upsert(snapshot.task)
+    useHistoryStore.getState().acceptHistory(history)
+    remoteHistoryIdRef.current = history.id
+    setSavedHistoryId(history.id)
+    const incoming = buildResultFromHistory(history)
+    const next = mergeGenerationSnapshotResult(resultRef.current, incoming,
+      localOptimizedDirtyRef.current || editorActiveRef.current)
+    const context = buildContextFromHistory(history)
+    const claimedSession: LatestResultSession = {
+      ...(latestSessionRef.current ?? {context}), result: next, context,
+      generationJobId: jobId, generationPrincipal: 'user', originHistoryId: history.id,
+      baseHistorySnapshot: historyCompletionBaseline(history),
+      sessionSequence: ++sessionSequenceRef.current,
+    }
+    latestSessionRef.current = claimedSession
+    setResult(next)
+    setResultContext(context)
+    syncWorkspaceResult(next, context)
+    applyGenerationTaskProgress(snapshot.task)
+    const matchesHistory = sameCompletionState(next.optimized, incoming.optimized)
+    savedSnapshotRef.current = matchesHistory ? resultSnapshotKey(next) : null
+    setSaved(matchesHistory)
+    await queueSessionSave(claimedSession)
+    if (epoch !== pageEpochRef.current || targetUserId !== useAuthStore.getState().session?.user.id) return null
+    void watchGenerationJob().catch(error => console.warn('认领后同步任务失败:', error))
+    return history.id
+  }
+
   const persistCompletionHistory = async (history: ResumeHistory, existingId: string | null): Promise<string> => {
     if (localCompletionAccess && !useAuthStore.getState().session) {
       const epoch = pageEpochRef.current
@@ -1000,9 +1263,17 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     return addHistory(history)
   }
 
+
+
   const writeCurrentHistory = async (showFeedback = true, allowIncomplete = false) => {
     let currentResult = resultRef.current
     if (!currentResult) return remoteHistoryIdRef.current
+    if (!isPersistedGenerationHistoryId(remoteHistoryIdRef.current)) remoteHistoryIdRef.current = null
+    if (generationJobId && !isPersistedGenerationHistoryId(remoteHistoryIdRef.current)) {
+      const claimedId = await claimGenerationHistory()
+      if (!claimedId) return null
+      currentResult = resultRef.current ?? currentResult
+    }
 
     if (recoveryRef.current) {
       feedback.message('请先选择要恢复的简历版本')
@@ -1016,7 +1287,7 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     if (savedSnapshotRef.current === snapshotKey && !pendingHistoryCommitRef.current
       && !currentResult.optimized.completion_edit?.operations.length) return remoteHistoryIdRef.current
 
-    if (!allowIncomplete && progress.interview !== 'done') {
+    if (!allowIncomplete && progress.optimized !== 'done') {
       feedback.message('正在生成中，请稍后')
       return null
     }
@@ -1115,7 +1386,7 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
       remoteHistoryIdRef.current = historyId
       if (resultRef.current && !localOnly) {
         let acknowledged = {...resultRef.current, optimized: acknowledgeCompletionEdits(resultRef.current.optimized, currentResult.optimized)}
-        if (persisted?.processResult && sameCompletionState(resultRef.current.optimized, currentResult.optimized)) {
+        if (persisted?.processResult?.optimized && sameCompletionState(resultRef.current.optimized, currentResult.optimized)) {
           acknowledged = {...acknowledged, optimized: mergeAuthoritativeReview(acknowledged.optimized, persisted.processResult.optimized)}
         }
         setResult(acknowledged)
@@ -1193,7 +1464,7 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
         const history = await resumeHistoryApi.getHistory(savedHistoryId)
         if (!active || epoch !== pageEpochRef.current || owner !== ownerRef.current) return
         const current = resultRef.current
-        if (!current || !history.processResult) return
+        if (!current || !history.processResult?.optimized) return
         const merged = mergeAuthoritativeReview(current.optimized, history.processResult.optimized)
         if (merged !== current.optimized && JSON.stringify(merged) !== JSON.stringify(current.optimized)) {
           const next = {...current, optimized: merged}
@@ -1251,12 +1522,10 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
         requiresBaselineRefreshRef.current = true
         throw new Error('升级期间简历已更新，本地编辑稿已保留，请重试同步')
       }
-      if (!history.processResult || !isCompletionV4(history.processResult.optimized.completion_document)) {
+      if (!history.processResult?.optimized || !isCompletionV4(history.processResult.optimized.completion_document)) {
         throw new Error('新版填写结构暂未就绪，当前编辑稿已保留')
       }
-      const next: ProcessResult = {...history.processResult,
-        optimized: {...history.processResult.optimized, optimized_resume: history.optimizedContent},
-        interview: normalizeInterviewResult(history.processResult)}
+      const next: ProcessResult = buildResultFromHistory(history)
       const session: LatestResultSession = {...(latestSessionRef.current ?? {context: buildContextFromHistory(history)}),
         result: next, originHistoryId: historyId, progress: history.progress ?? progress,
         pendingHistoryCommit: undefined, baseHistorySnapshot: historyCompletionBaseline(history),
@@ -1301,6 +1570,14 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     const epoch = pageEpochRef.current
     setCompletionSaveStatus('saving')
     try {
+      const jobId = generationJobIdRef.current
+      if (jobId && generationTaskRef.current?.failure?.stage === 'saving') {
+        const task = await generationTasksApi.action(jobId, 'retry', taskPrincipalRef.current)
+        if (epoch !== pageEpochRef.current) return
+        consumeGenerationTask(task)
+        await refreshGenerationResult()
+        return
+      }
       if (requiresBaselineRefreshRef.current && remoteHistoryIdRef.current) {
         await loadFromHistory(remoteHistoryIdRef.current)
         if (requiresBaselineRefreshRef.current) throw new Error('暂时无法核对远端版本，请稍后重试同步')
@@ -1336,15 +1613,19 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
       return
     }
 
-    if (progress.interview !== 'done') {
-      feedback.message('正在生成中，请稍后')
+    if (progress.optimized !== 'done') {
+      feedback.message('简历正在生成中，请稍后')
       return
     }
 
     track('click_result_complete')
     setIsCompleting(true)
+    const epoch = pageEpochRef.current
+    const owner = ownerRef.current
+    const stillCurrent = () => epoch === pageEpochRef.current && owner === useAuthStore.getState().session?.user.id
     try {
       const historyId = await saveCurrentResult(false)
+      if (!stillCurrent()) return
 
       if (!historyId) {
         return
@@ -1353,9 +1634,10 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
         feedback.message('简历有新的修改，请再次完成保存')
         return
       }
-      if (generationJobId && needsCompletion) {
+      if (generationJobId && needsCompletion && generationTaskRef.current?.resume_ready) {
         try {
-          const task = await generationTasksApi.action(generationJobId, 'confirm')
+          const task = await generationTasksApi.action(generationJobId, 'confirm', taskPrincipalRef.current)
+          if (!stillCurrent()) return
           useBackgroundGenerationStore.getState().upsert(task)
         } catch (confirmError) {
           console.error('confirm generation task failed:', confirmError)
@@ -1442,6 +1724,19 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     }
 
     track('click_result_retry_stage', {stage})
+    if (generationJobIdRef.current) {
+      const jobId = generationJobIdRef.current
+      const epoch = pageEpochRef.current
+      const owner = ownerRef.current
+      try {
+        const task = await generationTasksApi.action(jobId, 'retry', taskPrincipalRef.current)
+        if (epoch !== pageEpochRef.current || owner !== useAuthStore.getState().session?.user.id) return
+        consumeGenerationTask(task)
+      } catch (error) {
+        if (epoch === pageEpochRef.current) feedback.error(error instanceof Error ? error.message : '任务重试失败，请稍后重试')
+      }
+      return
+    }
     if (!resultContext) {
       feedback.message('缺少简历或岗位信息，无法重试')
       return
@@ -1495,6 +1790,7 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
       },
     }
 
+    localOptimizedDirtyRef.current = true
     setResult(nextResult)
     syncWorkspaceResult(nextResult, resultContext)
     setSaved(false)

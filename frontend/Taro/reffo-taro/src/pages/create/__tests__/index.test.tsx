@@ -2,13 +2,13 @@ import React from 'react'
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react'
 import Taro, {useRouter} from '@tarojs/taro'
 import {parseApi} from '@/services/parse'
-import {resumeApi} from '@/services/resume'
 import {sourceResumeApi} from '@/services/sourceResume'
 import {
   generationTasksApi,
-  subscribeGenerationTaskEvents,
-  type GenerationTask,
+  retainGenerationTaskSync,
+  type GenerationTaskSyncOptions,
   type GenerationTaskStreamHandlers,
+  type GenerationTask,
 } from '@/services/backgroundGeneration'
 import {useAuthStore, useLandingFlowStore, useResumeWorkspaceStore, useSourceResumeStore} from '@/store'
 import {saveLatestResultSession} from '@/utils/result-session'
@@ -16,6 +16,10 @@ import CreatePage from '../index'
 import {usePageModel} from '../usePageModel'
 import LandingAnalysisPageView from '@/pages/landing-analysis/PageView.h5'
 import {RequestError} from '@/utils/request'
+import {feedback} from '@/utils/feedback'
+import * as webFile from '@/utils/web-file'
+
+type ResumeUploadOptions = NonNullable<Parameters<typeof import('@/utils/resume-file-upload').pickAndParseResumeFile>[0]>
 
 const defaultProcessResult = {
   analysis: {
@@ -75,6 +79,9 @@ function createGenerationTask(overrides: Partial<GenerationTask> = {}): Generati
     position: '目标岗位',
     location: '',
     score: 91,
+    progress: overrides.status === 'queued' || overrides.status === 'running'
+      ? {analysis: 'generating', matching: 'pending', optimized: 'pending', interview: 'pending'}
+      : {analysis: 'done', matching: 'done', optimized: 'pending', interview: 'pending'},
     error: null,
     created_at: '2026-10-13T12:00:00.000Z',
     updated_at: '2026-10-13T12:00:01.000Z',
@@ -121,26 +128,38 @@ jest.mock('@/services/parse', () => ({
   },
 }))
 
-jest.mock('@/services/resume', () => ({
-  resumeApi: {
-    analyzeResume: jest.fn(),
-    matchResume: jest.fn(),
-  },
+jest.mock('@/utils/resume-file-upload', () => ({
+  pickAndParseResumeFile: jest.fn(),
 }))
+
+jest.mock('@/services/resume', () => ({
+}))
+
+let mockTaskSyncOptions: GenerationTaskSyncOptions | null = null
 
 jest.mock('@/services/backgroundGeneration', () => ({
   generationTasksApi: {
     create: jest.fn(),
     list: jest.fn(),
     get: jest.fn(),
+    result: jest.fn(),
+    issueGuestSession: jest.fn().mockResolvedValue({token: 'issued-guest-token', expires_at: '2099-01-01T00:00:00.000Z'}),
     action: jest.fn(),
   },
+  retainGenerationTaskSync: jest.fn((options: GenerationTaskSyncOptions) => {
+    mockTaskSyncOptions = options
+    return jest.fn()
+  }),
   subscribeGenerationTaskEvents: jest.fn(() => jest.fn()),
+  getGenerationTaskSessionKey: jest.fn((principal?: string) => principal === 'guest' ? 'test-principal|guest' : 'test-principal'),
+  getGenerationGuestToken: jest.fn(() => null),
+  setGenerationGuestToken: jest.fn(),
   createGenerationRequestId: jest.fn(() => '22222222-2222-4222-8222-222222222222'),
 }))
 
 jest.mock('@/services/runtime-config', () => ({
   isLocalRuntimeEnvironment: jest.fn(async () => false),
+  getPublicRuntimeConfig: jest.fn(async () => ({guestGeneration: {enabled: true}})),
 }))
 
 jest.mock('@/utils/result-session', () => ({
@@ -210,18 +229,22 @@ describe('CreatePage', () => {
   const mockShowToast = Taro.showToast as jest.Mock
   const mockShowModal = Taro.showModal as jest.Mock
   const mockReadFile = jest.fn()
+  const mockAnalyzeResume = jest.fn()
+  const mockMatchResume = jest.fn()
+  const mockSubscribeGenerationTaskEvents = jest.requireMock('@/services/backgroundGeneration').subscribeGenerationTaskEvents as jest.Mock
   const mockUseRouter = useRouter as jest.Mock
   const mockSaveSourceResume = sourceResumeApi.saveSourceResume as jest.Mock
   const mockGetLatestSourceResume = sourceResumeApi.getLatestSourceResume as jest.Mock
   const mockDeleteSourceResume = sourceResumeApi.deleteSourceResume as jest.Mock
   const mockParseJobDescriptionImage = parseApi.parseJobDescriptionImage as jest.Mock
   const mockParseResumeFile = parseApi.parseResumeFile as jest.Mock
-  const mockAnalyzeResume = resumeApi.analyzeResume as jest.Mock
-  const mockMatchResume = resumeApi.matchResume as jest.Mock
   const mockCreateGenerationTask = generationTasksApi.create as jest.Mock
   const mockGetGenerationTask = generationTasksApi.get as jest.Mock
   const mockGenerationTaskAction = generationTasksApi.action as jest.Mock
-  const mockSubscribeGenerationTaskEvents = subscribeGenerationTaskEvents as jest.MockedFunction<typeof subscribeGenerationTaskEvents>
+  const mockGenerationTaskResult = generationTasksApi.result as jest.Mock
+  const mockGuestSessionIssue = generationTasksApi.issueGuestSession as jest.Mock
+  const mockPickAndParseResumeFile = jest.requireMock('@/utils/resume-file-upload').pickAndParseResumeFile as jest.Mock
+  const mockRetainGenerationTaskSync = retainGenerationTaskSync as jest.Mock
   const mockSaveLatestResultSession = saveLatestResultSession as jest.Mock
   const mockExpoImagePicker = jest.requireMock('expo-image-picker') as {
     requestMediaLibraryPermissionsAsync: jest.Mock
@@ -260,6 +283,33 @@ describe('CreatePage', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks()
+    ;(jest.requireMock('@/services/runtime-config').isLocalRuntimeEnvironment as jest.Mock).mockResolvedValue(false)
+    mockTaskSyncOptions = null
+    ;(jest.requireMock('@/services/backgroundGeneration').getGenerationGuestToken as jest.Mock).mockReturnValue(null)
+    mockRetainGenerationTaskSync.mockReset()
+    mockRetainGenerationTaskSync.mockImplementation((options: GenerationTaskSyncOptions) => { mockTaskSyncOptions = options; return jest.fn() })
+    mockChooseMessageFile.mockReset()
+    mockParseJobDescriptionImage.mockReset()
+    mockParseResumeFile.mockReset()
+    mockPickAndParseResumeFile.mockReset()
+    mockPickAndParseResumeFile.mockImplementation(async (options: ResumeUploadOptions) => {
+      const choice = await mockChooseMessageFile()
+      const file = choice.tempFiles?.[0]
+      if (!file) return null
+      const extension = '.' + file.name.split('.').pop()?.toLowerCase()
+      if (!['.pdf', '.doc', '.docx', '.md', '.txt'].includes(extension)) throw new Error('仅支持 PDF、DOC、DOCX、MD、TXT 文件')
+      if (options.isActive && !options.isActive()) return null
+      options.onFileSelected?.({...file, extension})
+      options.onProgress?.(18)
+      if (extension === '.pdf') await options.beforePdfUpload?.()
+      const parsed = extension === '.pdf' ? await mockParseResumeFile(file) : null
+      const extractedText = parsed?.markdown || parsed?.rawText || (extension === '.txt' || extension === '.md' ? await mockReadFile(file.path) : '')
+      if (!extractedText) throw new Error('文件解析结果为空，请更换文件后重试')
+      options.onProgress?.(84)
+      if (options.isActive && !options.isActive()) return null
+      return { ...file, extension, extractedText, parseId: parsed?.parse_id }
+    })
+    mockGuestSessionIssue.mockResolvedValue({token: 'issued-guest-token', expires_at: '2099-01-01T00:00:00.000Z'})
     jest.useRealTimers()
     mockUseRouter.mockReturnValue({params: {}})
     useResumeWorkspaceStore.getState().reset()
@@ -273,6 +323,8 @@ describe('CreatePage', () => {
       initialized: true,
     })
     ;(Taro as any).chooseMessageFile = mockChooseMessageFile
+    ;(Taro as any).getEnv = jest.fn(() => 'RN')
+    ;(Taro.getSystemInfoSync as jest.Mock).mockReturnValue({platform: 'ios'})
     ;(Taro.getFileSystemManager as jest.Mock).mockReturnValue({
       readFile: mockReadFile,
     })
@@ -282,6 +334,7 @@ describe('CreatePage', () => {
     mockExpoFileSystem.getInfoAsync.mockReset()
     mockGetLatestSourceResume.mockResolvedValue(null)
     mockShowModal.mockImplementation(options => {
+      if (options.title === '删除源简历？') return
       options.success?.({confirm: true, cancel: false})
       return Promise.resolve({confirm: true, cancel: false})
     })
@@ -317,14 +370,28 @@ describe('CreatePage', () => {
       createdAt: '2026-03-25T12:00:00.000Z',
       updatedAt: '2026-03-25T12:00:00.000Z',
     })
-    mockAnalyzeResume.mockResolvedValue(defaultProcessResult.analysis)
-    mockMatchResume.mockResolvedValue(defaultProcessResult.matching)
     mockCreateGenerationTask.mockResolvedValue(createGenerationTask())
     mockGetGenerationTask.mockResolvedValue(createGenerationTask())
-    mockGenerationTaskAction.mockImplementation(async (id: string, action: string) =>
+    mockGenerationTaskResult.mockResolvedValue({task: createGenerationTask(), history: createResultHistory()})
+    mockGenerationTaskAction.mockImplementation(async (id: string, action: string, _principal: string) =>
       createGenerationTask({id, background: action === 'background', status: action === 'cancel' ? 'cancelled' : 'completed'}),
     )
     mockSaveLatestResultSession.mockResolvedValue(undefined)
+  })
+
+  const createResultHistory = () => ({
+    id: 'JD-' + DEFAULT_GENERATION_TASK_ID,
+    position: '目标岗位',
+    company: '目标公司',
+    name: 'Jeremy Smith',
+    createdAt: '2026-10-13T12:00:00.000Z',
+    qualityScore: 87,
+    matchScore: 91,
+    tags: [],
+    resumeContent: '# Jeremy Smith',
+    jdContent: '目标 JD',
+    optimizedContent: '',
+    processResult: {analysis: defaultProcessResult.analysis, matching: defaultProcessResult.matching},
   })
 
   test('Landing 来源直接进入岗位页并显示教程栏', async () => {
@@ -349,7 +416,7 @@ describe('CreatePage', () => {
     expect(mockUseRouter().params).toEqual({})
   })
 
-  test('Landing 提交岗位后自动进入分析并带来源跳转结果页', async () => {
+  test('Landing 通过统一 generation job 在 matching ready 后携带 jobId 进入内联结果', async () => {
     const existingSourceResume = {
       id: 'source-resume-1',
       title: 'Jeremy Smith',
@@ -362,8 +429,22 @@ describe('CreatePage', () => {
     const resumeParseId = '33333333-3333-4333-8333-333333333333'
     const jdParseId = '44444444-4444-4444-8444-444444444444'
     const selectedLandingResume = '# 小A\n\n## 项目经历\n- Landing 预设简历内容'
-    const deferred = createDeferredPromise<typeof defaultProcessResult.analysis>()
-    mockAnalyzeResume.mockReturnValue(deferred.promise)
+    const onComplete = jest.fn()
+    useAuthStore.setState({session: null, initialized: true})
+    mockGuestSessionIssue.mockResolvedValue({token: 'issued-guest-token', expires_at: '2099-01-01T00:00:00.000Z'})
+    ;(jest.requireMock('@/services/backgroundGeneration').getGenerationGuestToken as jest.Mock).mockReturnValue('issued-guest-token')
+    const runningTask = createGenerationTask({
+      status: 'running', stage: 'analysis', substage: 'resume_analysis',
+      progress: {analysis: 'generating', matching: 'pending', optimized: 'pending', interview: 'pending'},
+      history_id: null, updated_at: '2026-10-13T12:00:01.000Z',
+    })
+    const matchedTask = createGenerationTask({
+      status: 'running', stage: 'matching', substage: 'matching',
+      progress: {analysis: 'done', matching: 'done', optimized: 'pending', interview: 'pending'},
+      history_id: null, updated_at: '2026-10-13T12:00:02.000Z',
+    })
+    mockCreateGenerationTask.mockResolvedValue(runningTask)
+    mockGenerationTaskResult.mockResolvedValue({task: matchedTask, history: {...createResultHistory(), processResult: defaultProcessResult}})
     mockGetLatestSourceResume.mockResolvedValue(existingSourceResume)
     await useSourceResumeStore.getState().setLatestSourceResume(existingSourceResume)
     useLandingFlowStore.getState().startJobDescription({
@@ -374,151 +455,50 @@ describe('CreatePage', () => {
       baseLocation: '上海',
     })
     useLandingFlowStore.getState().selectResume({
-      source: 'preset',
-      id: 'landing-resume-design',
-      parseId: resumeParseId,
-      title: '小A的体验简历',
-      markdown: selectedLandingResume,
+      source: 'preset', id: 'landing-resume-design', parseId: resumeParseId,
+      title: '小A的体验简历', markdown: selectedLandingResume,
     })
     mockUseRouter.mockReturnValue({params: {autoGenerate: '1'}})
 
-    await renderPage()
-
-    await waitFor(() => {
-      expect(mockAnalyzeResume).toHaveBeenCalledWith(selectedLandingResume, {landing: true, resumeParseId, jdParseId})
-    })
-
-    await act(async () => {
-      deferred.resolve(defaultProcessResult.analysis)
-      await Promise.resolve()
-    })
-
-    await waitFor(() => {
-      expect(mockNavigateTo).toHaveBeenCalledWith({
-        url: '/pages/landing-result/index',
-      })
-      expect(mockMatchResume).toHaveBeenCalledWith(defaultProcessResult.analysis, expect.any(String), {landing: true, resumeParseId, jdParseId})
-      expect(mockSaveLatestResultSession).toHaveBeenCalledWith(expect.objectContaining({context: expect.objectContaining({resumeParseId, jdParseId})}))
-    }, {timeout: 3500})
-  })
-
-  test('教程分析网络失败后保留选择并仅在点击重新生成时重试', async () => {
-    const selectedResume = {
-      source: 'preset' as const,
-      id: 'landing-resume-engineer',
-      title: '小林的体验简历',
-      markdown: '# 小林\n\n## 实习经历\n- 使用 React 开发后台页面',
-    }
-    const selectedJob = {
-      id: 'software',
-      content: '岗位职责：使用 React 和 TypeScript 开发页面',
-      companyName: '示例协作软件公司',
-      positionName: '初级前端工程师',
-      baseLocation: '上海',
-    }
-    const firstAnalysis = createDeferredPromise<typeof defaultProcessResult.analysis>()
-    const retryAnalysis = createDeferredPromise<typeof defaultProcessResult.analysis>()
-    const onComplete = jest.fn()
-    const networkError = new RequestError('网络连接失败，请稍后重试', 'NETWORK_ERROR')
-    const logError = jest.spyOn(console, 'error').mockImplementation(() => undefined)
-    mockAnalyzeResume
-      .mockReturnValueOnce(firstAnalysis.promise)
-      .mockReturnValueOnce(retryAnalysis.promise)
-    useLandingFlowStore.getState().selectResume(selectedResume)
-    useLandingFlowStore.getState().startJobDescription(selectedJob)
-
     function LandingAnalysisHarness() {
-      const model = usePageModel({
-        autoGenerateLanding: true,
-        onLandingGenerationComplete: onComplete,
-      })
+      const model = usePageModel({autoGenerateLanding: true, onLandingGenerationComplete: onComplete})
       return <LandingAnalysisPageView {...model} embedded showLandingHeader={false} />
     }
 
-    try {
-      const {rerender} = render(<LandingAnalysisHarness />)
+    render(<LandingAnalysisHarness />)
+    await waitFor(() => expect(mockCreateGenerationTask).toHaveBeenCalledWith(expect.any(Object), 'guest'))
+    expect(mockCreateGenerationTask).toHaveBeenLastCalledWith(expect.objectContaining({
+      resume_markdown: selectedLandingResume,
+      preset_jd_id: 'software',
+      landing: true,
+      resume_parse_id: resumeParseId,
+    }), 'guest')
+    expect(mockCreateGenerationTask.mock.calls.at(-1)?.[0]).not.toHaveProperty('jd_parse_id')
+    expect(screen.getByTestId('generation-progress-resume_analysis').getAttribute('data-status')).toBe('active')
 
-      await waitFor(() => {
-        expect(mockAnalyzeResume).toHaveBeenCalledTimes(1)
-      })
-      expect(screen.getByTestId('create-analysis-stage')).toBeTruthy()
-
-      await act(async () => {
-        firstAnalysis.reject(networkError)
-        await Promise.resolve()
-      })
-
-      await waitFor(() => {
-        expect(screen.getByRole('alert')).toBeTruthy()
-        expect(screen.getByText('生成暂时中断')).toBeTruthy()
-        expect(screen.getByText('重新生成')).toBeTruthy()
-        expect(screen.queryByTestId('create-analysis-stage')).toBeNull()
-      })
-      expect(screen.getByText(networkError.message)).toBeTruthy()
-      expect(useLandingFlowStore.getState().selectedResume).toEqual(selectedResume)
-      expect(useLandingFlowStore.getState().selectedJob).toEqual(selectedJob)
-
-      await act(async () => {
-        rerender(<LandingAnalysisHarness />)
-        await Promise.resolve()
-      })
-
-      expect(mockAnalyzeResume).toHaveBeenCalledTimes(1)
-      expect(mockMatchResume).not.toHaveBeenCalled()
-      expect(onComplete).not.toHaveBeenCalled()
-
-      await act(async () => {
-        fireEvent.click(screen.getByText('重新生成'))
-        await Promise.resolve()
-      })
-
-      await waitFor(() => {
-        expect(mockAnalyzeResume).toHaveBeenCalledTimes(2)
-        expect(screen.queryByRole('alert')).toBeNull()
-        expect(screen.getByTestId('create-analysis-stage')).toBeTruthy()
-      })
-      expect(mockAnalyzeResume).toHaveBeenNthCalledWith(2, selectedResume.markdown, {landing: true})
-
-      await act(async () => {
-        retryAnalysis.resolve(defaultProcessResult.analysis)
-        await Promise.resolve()
-      })
-
-      await waitFor(() => {
-        expect(onComplete).toHaveBeenCalledTimes(1)
-      })
-      expect(mockAnalyzeResume).toHaveBeenCalledTimes(2)
-      expect(mockMatchResume).toHaveBeenCalledTimes(1)
-      expect(mockMatchResume).toHaveBeenCalledWith(
-        defaultProcessResult.analysis,
-        {presetJdId: 'software'},
-        {landing: true},
-      )
-      expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({
-        result: expect.objectContaining({
-          analysis: defaultProcessResult.analysis,
-          matching: defaultProcessResult.matching,
-        }),
-        context: expect.objectContaining({
-          company: selectedJob.companyName,
-          position: selectedJob.positionName,
-          location: selectedJob.baseLocation,
-          resumeContent: selectedResume.markdown,
-          jdContent: expect.stringContaining(selectedJob.content),
-          presetJdId: 'software',
-        }),
-        progress: {
-          analysis: 'done',
-          matching: 'done',
-          optimized: 'pending',
-          interview: 'pending',
-        },
+    await act(async () => {
+      mockTaskSyncOptions?.onTask(createGenerationTask({
+        status: 'running', stage: 'matching', substage: 'job_analysis',
+        progress: {analysis: 'done', matching: 'generating', optimized: 'pending', interview: 'pending'},
+        history_id: null, updated_at: '2026-10-13T12:00:02.000Z',
       }))
-      expect(mockSaveLatestResultSession).toHaveBeenCalledWith(onComplete.mock.calls[0][0])
-      expect(mockCreateGenerationTask).not.toHaveBeenCalled()
-    } finally {
-      logError.mockRestore()
-    }
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('generation-progress-job_analysis').getAttribute('data-status')).toBe('active')
+    expect(onComplete).not.toHaveBeenCalled()
+
+    await act(async () => {
+      mockTaskSyncOptions?.onTask(matchedTask)
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({
+      generationJobId: DEFAULT_GENERATION_TASK_ID,
+      progress: {analysis: 'done', matching: 'done', optimized: 'pending', interview: 'pending'},
+      result: expect.objectContaining({matching: defaultProcessResult.matching}),
+    })))
+    expect(mockGenerationTaskResult).toHaveBeenCalledWith(DEFAULT_GENERATION_TASK_ID, 'guest')
+    expect(mockNavigateTo).not.toHaveBeenCalled()
+    expect(mockSaveLatestResultSession).toHaveBeenCalledWith(onComplete.mock.calls[0][0])
   })
 
   test('应该渲染新的单页流程容器', async () => {
@@ -646,13 +626,19 @@ describe('CreatePage', () => {
       expect(screen.getByTestId('resume-summary-delete')).toBeTruthy()
     })
 
+    const modalSpy = jest.spyOn(feedback, 'modal')
     await act(async () => {
       fireEvent.click(screen.getByTestId('resume-summary-delete'))
       await Promise.resolve()
     })
 
+    expect(modalSpy).toHaveBeenCalledWith(expect.objectContaining({title: '删除源简历？'}))
+    await act(async () => {
+      modalSpy.mock.calls[0]?.[0].onConfirm?.()
+      await Promise.resolve()
+    })
+
     await waitFor(() => {
-      expect(mockShowModal).toHaveBeenCalledWith(expect.objectContaining({title: '删除源简历？'}))
       expect(mockDeleteSourceResume).toHaveBeenCalledWith('source-resume-1')
       expect(screen.getByText('上传源简历')).toBeTruthy()
       expect(screen.getByText('保存')).toBeTruthy()
@@ -725,11 +711,11 @@ describe('CreatePage', () => {
           '公司名称：OpenAI\n\n岗位名称：前端工程师\n\n负责复杂前端应用开发与架构设计，推动高质量交付并优化体验。',
         company: 'OpenAI',
         position: '前端工程师',
-      }))
+      }), 'user')
       expect(mockAnalyzeResume).not.toHaveBeenCalled()
-      expect(mockSaveLatestResultSession).not.toHaveBeenCalled()
+      expect(mockSaveLatestResultSession).toHaveBeenCalledWith(expect.objectContaining({generationJobId: DEFAULT_GENERATION_TASK_ID, generationPrincipal: 'user'}))
       expect(mockNavigateTo).toHaveBeenCalledWith({
-        url: `/pages/result/index?id=JD2026101300001&jobId=${DEFAULT_GENERATION_TASK_ID}`,
+        url: `/pages/result/index?id=JD-${DEFAULT_GENERATION_TASK_ID}&jobId=${DEFAULT_GENERATION_TASK_ID}&taskPrincipal=user`,
       })
     }, {timeout: 3500})
 
@@ -749,7 +735,8 @@ describe('CreatePage', () => {
       updatedAt: '2026-03-25T12:00:00.000Z',
     }
     let streamHandlers: GenerationTaskStreamHandlers | null = null
-    mockSubscribeGenerationTaskEvents.mockImplementation(handlers => {
+    mockRetainGenerationTaskSync.mockImplementation(handlers => {
+      mockTaskSyncOptions = handlers
       streamHandlers = handlers
       return jest.fn()
     })
@@ -790,6 +777,7 @@ describe('CreatePage', () => {
       streamHandlers?.onTask(createGenerationTask({
         status: 'running',
         stage: 'matching',
+        progress: {analysis: 'done', matching: 'generating', optimized: 'pending', interview: 'pending'},
         history_id: 'JD2026101300001',
         updated_at: '2026-10-13T12:00:02.000Z',
       }))
@@ -803,6 +791,7 @@ describe('CreatePage', () => {
       streamHandlers?.onTask(createGenerationTask({
         status: 'running',
         stage: 'optimized',
+        progress: {analysis: 'done', matching: 'done', optimized: 'generating', interview: 'pending'},
         history_id: 'JD2026101300001',
         updated_at: '2026-10-13T12:00:03.000Z',
       }))
@@ -811,7 +800,7 @@ describe('CreatePage', () => {
 
     await waitFor(() => {
       expect(mockNavigateTo).toHaveBeenCalledWith({
-        url: `/pages/result/index?id=JD2026101300001&jobId=${DEFAULT_GENERATION_TASK_ID}`,
+        url: `/pages/result/index?id=JD-${DEFAULT_GENERATION_TASK_ID}&jobId=${DEFAULT_GENERATION_TASK_ID}&taskPrincipal=user`,
       })
     }, {timeout: 3500})
   })
@@ -861,10 +850,10 @@ describe('CreatePage', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('create-analysis-stage')).toBeTruthy()
-      expect(screen.getByText('正在分析')).toBeTruthy()
+      expect(screen.getByTestId('generation-progress-resume_analysis')).toBeTruthy()
       expect(mockCreateGenerationTask).toHaveBeenCalledWith(expect.objectContaining({
         resume_markdown: existingSourceResume.resumeMarkdown,
-      }))
+      }), 'user')
       expect(useResumeWorkspaceStore.getState().generationStatus).toBe('analyzing')
     })
   })
@@ -880,7 +869,8 @@ describe('CreatePage', () => {
       updatedAt: '2026-03-25T12:00:00.000Z',
     }
     let streamHandlers: GenerationTaskStreamHandlers | undefined
-    mockSubscribeGenerationTaskEvents.mockImplementationOnce(handlers => {
+    mockRetainGenerationTaskSync.mockImplementationOnce(handlers => {
+      mockTaskSyncOptions = handlers
       streamHandlers = handlers
       return jest.fn()
     })
@@ -922,9 +912,9 @@ describe('CreatePage', () => {
     })
 
     await waitFor(() => {
-      expect(mockGetGenerationTask).toHaveBeenCalledTimes(1)
+      expect(mockGenerationTaskResult).toHaveBeenCalledTimes(1)
       expect(mockNavigateTo).toHaveBeenCalledWith({
-        url: `/pages/result/index?id=JD2026101300001&jobId=${DEFAULT_GENERATION_TASK_ID}`,
+        url: `/pages/result/index?id=JD-${DEFAULT_GENERATION_TASK_ID}&jobId=${DEFAULT_GENERATION_TASK_ID}&taskPrincipal=user`,
       })
     }, {timeout: 3500})
   })
@@ -970,7 +960,7 @@ describe('CreatePage', () => {
       expect(screen.getByTestId('create-analysis-stage')).toBeTruthy()
       expect(mockCreateGenerationTask).toHaveBeenCalledWith(expect.objectContaining({
         resume_markdown: existingSourceResume.resumeMarkdown,
-      }))
+      }), 'user')
     })
 
     fireEvent.click(screen.getByTestId('analysis-cancel-action'))
@@ -981,9 +971,27 @@ describe('CreatePage', () => {
     })
 
     await waitFor(() => {
-      expect(mockGenerationTaskAction).toHaveBeenCalledWith(DEFAULT_GENERATION_TASK_ID, 'cancel')
+      expect(mockGenerationTaskAction).toHaveBeenLastCalledWith(DEFAULT_GENERATION_TASK_ID, 'cancel', 'user')
       expect(mockNavigateTo).not.toHaveBeenCalled()
     })
+  })
+
+  test('本地免登录创建自定义岗位时使用开发用户任务身份', async () => {
+    useAuthStore.setState({session: null})
+    ;(jest.requireMock('@/services/runtime-config').isLocalRuntimeEnvironment as jest.Mock).mockResolvedValue(true)
+    const source = {id: 'local-source', title: '本地简历', resumeMarkdown: '# 本地候选人\n\n负责前端平台开发和交付',
+      sourceType: 'manual' as const, originalFileName: '本地简历.md', createdAt: '2026-11-25', updatedAt: '2026-11-25'}
+    mockGetLatestSourceResume.mockResolvedValue(source)
+    await useSourceResumeStore.getState().setLatestSourceResume(source)
+    mockUseRouter.mockReturnValue({params: {step: 'jobDescription'}})
+    mockCreateGenerationTask.mockResolvedValueOnce(createGenerationTask({status: 'running', stage: 'analysis', history_id: null}))
+    await renderPage()
+    fireEvent.change(screen.getByTestId('job-description-input'), {target: {value: '负责前端架构设计和高质量交付，支持业务平台发展。'}})
+    await act(async () => {fireEvent.click(screen.getByTestId('create-flow-primary-action')); await Promise.resolve()})
+    await waitFor(() => expect(mockCreateGenerationTask).toHaveBeenCalledWith(expect.objectContaining({resume_markdown: source.resumeMarkdown}), 'user'))
+    expect(mockGuestSessionIssue).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('analysis-cancel-action'))
+    await waitFor(() => expect(mockGenerationTaskAction).toHaveBeenCalledWith(DEFAULT_GENERATION_TASK_ID, 'cancel', 'user'))
   })
 
   test('后台任务创建尚未返回时取消也会取消任务', async () => {
@@ -1029,7 +1037,7 @@ describe('CreatePage', () => {
     })
 
     await waitFor(() => {
-      expect(mockGenerationTaskAction).toHaveBeenCalledWith(DEFAULT_GENERATION_TASK_ID, 'cancel')
+      expect(mockGenerationTaskAction).toHaveBeenLastCalledWith(DEFAULT_GENERATION_TASK_ID, 'cancel', 'user')
       expect(mockNavigateTo).not.toHaveBeenCalled()
     })
   })
@@ -1076,7 +1084,7 @@ describe('CreatePage', () => {
     })
 
     await waitFor(() => {
-      expect(mockGenerationTaskAction).toHaveBeenCalledWith(DEFAULT_GENERATION_TASK_ID, 'background')
+      expect(mockGenerationTaskAction).toHaveBeenCalledWith(DEFAULT_GENERATION_TASK_ID, 'background', 'user')
       expect(mockReLaunch).toHaveBeenCalledWith({
         url: `/pages/index/index?backgroundTaskId=${DEFAULT_GENERATION_TASK_ID}`,
       })
@@ -1137,7 +1145,7 @@ describe('CreatePage', () => {
       expect(mockCreateGenerationTask).toHaveBeenCalledWith(expect.objectContaining({
         resume_markdown: '# Jeremy Smith\n\n## Experience\n- Built growth platform',
         company: '小米集团有限公司',
-      }))
+      }), 'user')
       expect(mockCreateGenerationTask.mock.calls.at(-1)?.[0].jd_text).toContain('岗位职责：负责增长平台体验优化')
       expect(mockCreateGenerationTask.mock.calls.at(-1)?.[0].jd_text).toContain('公司名称：小米集团有限公司')
     })
@@ -1215,7 +1223,7 @@ describe('CreatePage', () => {
         jd_text: expect.stringContaining('公司名称：芒果 TV'),
         jd_parse_id: '22222222-2222-4222-8222-222222222222',
         resume_parse_id: '33333333-3333-4333-8333-333333333333',
-      }))
+      }), 'user')
     })
   })
 
@@ -1293,10 +1301,11 @@ describe('CreatePage', () => {
     })
 
     await waitFor(() => {
+      expect(mockCreateGenerationTask.mock.calls.at(-1)?.[1]).toBe('user')
       expect(mockCreateGenerationTask).toHaveBeenCalledWith(expect.objectContaining({
         company: '用户编辑的公司',
         location: '用户编辑的城市',
-      }))
+      }), 'user')
     })
   })
 
@@ -1472,7 +1481,7 @@ describe('CreatePage', () => {
     await waitFor(() => {
       expect(mockCreateGenerationTask).toHaveBeenCalledWith(expect.objectContaining({
         jd_text: expect.stringContaining('负责 AI 产品设计与跨团队协作，推动复杂功能落地。'),
-      }))
+      }), 'user')
       expect(mockCreateGenerationTask.mock.calls.at(-1)?.[0].jd_text).toContain('岗位描述附件：jd-shot.png')
       expect(mockCreateGenerationTask.mock.calls.at(-1)?.[0].jd_text).not.toContain('岗位职责：负责增长平台体验优化')
     })
@@ -1506,7 +1515,7 @@ describe('CreatePage', () => {
     await waitFor(() => {
       expect(mockCreateGenerationTask).toHaveBeenCalledWith(expect.objectContaining({
         jd_text: expect.stringContaining('负责复杂前端体验工程，推进组件库、性能优化和跨端交付。'),
-      }))
+      }), 'user')
       expect(mockCreateGenerationTask.mock.calls.at(-1)?.[0].jd_text).not.toContain('岗位描述附件')
     })
     expect(mockParseJobDescriptionImage).not.toHaveBeenCalled()
@@ -1526,6 +1535,7 @@ describe('CreatePage', () => {
     mockGetLatestSourceResume.mockResolvedValue(existingSourceResume)
     await useSourceResumeStore.getState().setLatestSourceResume(existingSourceResume)
     mockUseRouter.mockReturnValue({params: {step: 'jobDescription'}})
+    const browserPicker = jest.spyOn(webFile, 'canUseBrowserFilePicker').mockReturnValue(false)
     ;(Taro as any).chooseMessageFile = undefined
     mockExpoImagePicker.requestMediaLibraryPermissionsAsync.mockResolvedValue({
       granted: true,
@@ -1560,10 +1570,12 @@ describe('CreatePage', () => {
       )
       expectJobDescriptionInputValue('岗位职责：负责增长平台体验优化')
     })
+    browserPicker.mockRestore()
   })
 
   test('上传成功后应显示文件状态', async () => {
     jest.useFakeTimers()
+    jest.spyOn(webFile, 'canUseBrowserFilePicker').mockReturnValue(false)
     mockChooseMessageFile.mockResolvedValue({
       tempFiles: [
         {
@@ -1583,6 +1595,7 @@ describe('CreatePage', () => {
     })
 
     await waitFor(() => {
+      expect(mockPickAndParseResumeFile).toHaveBeenCalled()
       expect(screen.getByTestId('resume-upload-success')).toBeTruthy()
       expect(screen.getByText('Resume_MelvinKuffour.pdf')).toBeTruthy()
       expect(screen.getByText('543 Kb')).toBeTruthy()
@@ -1598,6 +1611,7 @@ describe('CreatePage', () => {
   })
 
   test('非法文件类型应进入失败状态', async () => {
+    jest.spyOn(webFile, 'canUseBrowserFilePicker').mockReturnValue(false)
     mockChooseMessageFile.mockResolvedValue({
       tempFiles: [
         {

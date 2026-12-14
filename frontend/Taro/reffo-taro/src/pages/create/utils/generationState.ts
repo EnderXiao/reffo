@@ -25,6 +25,6 @@ export function buildPendingGenerationState({
     baseLocation,
     monogram,
     detailItems: [],
-    phase: 'analyzing',
+    phase: 'resume_analysis',
   }
 }
