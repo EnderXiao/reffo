@@ -1,0 +1,44 @@
+frontend/Taro/reffo-taro/src/components/business/GenerationStageH5/__tests__/index.test.tsx
+  h_1edca6cb63ac1c 20,28,43,68-82
+frontend/Taro/reffo-taro/src/components/business/GenerationStageH5/index.tsx
+  h_1edca6cb63ac1c 1,24,41-47,105,128-130,132
+frontend/Taro/reffo-taro/src/pages/create/__tests__/index.test.tsx
+  h_1edca6cb63ac1c 8-9,11,19-22,82-84,131-134,138-139,145-146,149-152,154-156,162,232-234,244-247,286-312,326-327,337,375-376,382-396,419,432-447,458-459,464,468-477,479-483,485-501,629,635-640,714,716,718,738-739,780,794,803,853,856,872-873,915,917,963,974,979-996,1040,1087,1148,1226,1304,1308,1484,1518,1538,1573,1578,1598,1614
+frontend/Taro/reffo-taro/src/pages/create/constants/generationPresentation.ts
+  h_1edca6cb63ac1c 1
+frontend/Taro/reffo-taro/src/pages/create/types.ts
+  h_1edca6cb63ac1c 60-61,70
+frontend/Taro/reffo-taro/src/pages/create/usePageModel.ts
+  h_1edca6cb63ac1c 2,7,53-55,58-59,363,376,392-395,459-462,466,869,1153-1154,1177,1201-1219,1221,1225-1232,1235-1239,1243-1273,1275-1278,1280-1284,1286-1295,1297-1302,1304-1358,1360-1367,1369-1379,1438-1443,1446-1449,1455,1482
+frontend/Taro/reffo-taro/src/pages/create/utils/generationState.ts
+  h_1edca6cb63ac1c 28
+frontend/Taro/reffo-taro/src/pages/index/__tests__/usePageModel.test.tsx
+  h_1edca6cb63ac1c 8-9,34,38-39,43,163,174-175,215,217-220,222-223,226-235,237-246,463,468-480
+frontend/Taro/reffo-taro/src/pages/index/model/usePageModel.ts
+  h_1edca6cb63ac1c 18-20,23,126,128,154-155,157-163,165-169,171-176,178-181,183-184,186-187,194,196,340-352,359,376,397,399
+frontend/Taro/reffo-taro/src/pages/result/PageView.h5.tsx
+  h_1edca6cb63ac1c 683,718-719,721-722,824-829,842,1233-1236,1296,1300,1306,1308-1311,1492-1495
+frontend/Taro/reffo-taro/src/pages/result/__tests__/PageView.test.tsx
+  h_1edca6cb63ac1c 107-124,296-304
+frontend/Taro/reffo-taro/src/pages/result/__tests__/generationLifecycle.test.tsx
+  h_1edca6cb63ac1c 1-260
+frontend/Taro/reffo-taro/src/pages/result/__tests__/usePageModel.test.tsx
+  h_1edca6cb63ac1c 4,11,13,55-56,59-62,77,143-147,310,315-317,320-323,335,342,346-348,737,761,783,824,829,901,1173
+frontend/Taro/reffo-taro/src/pages/result/model/__tests__/generationSnapshot.test.ts
+  h_1edca6cb63ac1c 1-33
+frontend/Taro/reffo-taro/src/pages/result/model/generationSnapshot.ts
+  h_1edca6cb63ac1c 1-33
+frontend/Taro/reffo-taro/src/pages/result/usePageModel.ts
+  h_1edca6cb63ac1c 8,36-39,43,46,64,87-90,201,271-281,304,362-370,384-395,405-429,438-454,462-470,479-504,523-525,529,531,533,536-539,541-544,547-564,566-571,573-581,583-593,595-626,628-638,640-646,648-653,655-691,693-698,700-710,712,714-731,733-739,741-744,746-749,751-762,795,828,850-852,859,866-868,881,902-907,993-998,1178-1251,1266-1267,1271-1276,1290,1389,1467,1525,1528,1573-1580,1616-1617,1623-1625,1628,1637,1639-1640,1727-1739,1793
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e718bd3a308e280cfc5a0ee439a3a122c43e34dd",
+  "prompts": {},
+  "humans": {
+    "h_1edca6cb63ac1c": {
+      "author": "xiaoganyun <xiaoganyun@xiaomi.com>"
+    }
+  }
+}
