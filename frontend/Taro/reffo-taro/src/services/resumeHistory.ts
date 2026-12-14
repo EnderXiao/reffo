@@ -5,7 +5,7 @@ import type {ResumeCompletionDocument} from '@/shared/resume-completion';
 import {normalizeMatching} from './resume';
 import type {ResumeHistory, ResumeHistorySummary} from '@/types';
 
-interface ResumeHistoryApiRecord {
+export interface ResumeHistoryApiRecord {
   id: string;
   position: string;
   company: string;
@@ -105,7 +105,7 @@ function toApiUpdatePayload(updates: Partial<ResumeHistory>): ResumeHistoryApiUp
   };
 }
 
-function toResumeHistory(record: ResumeHistoryApiRecord): ResumeHistory {
+export function toResumeHistory(record: ResumeHistoryApiRecord): ResumeHistory {
   const processResult = record.process_result as ResumeHistory['processResult'];
   return {
     id: record.id,

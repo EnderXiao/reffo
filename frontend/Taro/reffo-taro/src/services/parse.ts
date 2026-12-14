@@ -1,6 +1,9 @@
 import Taro from '@tarojs/taro'
 import * as FileSystem from 'expo-file-system'
 import {apiClient} from './api'
+import {getGenerationGuestToken, getGenerationTaskSessionKey, type GenerationTaskPrincipal} from './backgroundGeneration'
+import {getPublicRuntimeConfig} from './runtime-config'
+import {ensureGuestGenerationSession} from './guestGenerationSession'
 import {authApi, type AuthSession} from './auth'
 import {getSupabasePublicConfig} from './runtime-config'
 import type {BrowserPickedFile} from '@/utils/web-file'
@@ -38,6 +41,20 @@ export interface ParsedDocumentResult {
 export function documentParseId(result: Pick<ParsedDocumentResult, 'parse_id' | 'run_id'>): string | undefined {
   const value = result.parse_id ?? result.run_id
   return typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value) ? value : undefined
+}
+
+async function ensureParsePrincipal() {
+  const session = await authApi.restoreSession()
+  if (session) return session
+  const config = await getPublicRuntimeConfig().catch(() => null)
+  if (config?.appEnv !== 'local' && config?.authRequired !== false) {
+    await ensureGuestGenerationSession()
+  }
+  return null
+}
+
+function assertParsePrincipal(principal: GenerationTaskPrincipal, expectedKey: string) {
+  if (getGenerationTaskSessionKey(principal) !== expectedKey) throw new Error('解析会话已切换，请重试')
 }
 
 interface ParseFilePayload {
@@ -173,10 +190,12 @@ async function buildPayload(
   file: BrowserPickedFile,
   fallbackMimeType: string,
   purpose: 'resume' | 'jobDescription',
+  session: AuthSession | null,
+  assertActive: () => void,
 ): Promise<ParseFilePayload> {
   const mimeType = getMimeType(file, fallbackMimeType)
   const contentBase64 = await readPickedFileAsBase64(file)
-  const session = await authApi.restoreSession()
+  assertActive()
   const storageFile = session
     ? await uploadToSupabaseStorage({
       file,
@@ -204,12 +223,19 @@ async function buildPayload(
 
 export class ParseApi {
   async parseResumeFile(file: BrowserPickedFile, options: {landing?: boolean} = {}): Promise<ParsedDocumentResult> {
-    const payload = await buildPayload(file, 'application/pdf', 'resume')
-    if (options.landing) {
-      payload.landing = true
-    }
     try {
-      const result = await apiClient.post<ParsedDocumentResult>('/parse/resume-file', payload, {timeout: 180000})
+      const session = await ensureParsePrincipal()
+      const guestToken = session ? null : getGenerationGuestToken()
+      const principal: GenerationTaskPrincipal = guestToken ? 'guest' : 'user'
+      const principalKey = getGenerationTaskSessionKey(principal)
+      const payload = await buildPayload(file, 'application/pdf', 'resume', session, () => assertParsePrincipal(principal, principalKey))
+      assertParsePrincipal(principal, principalKey)
+      if (options.landing) payload.landing = true
+      const result = await apiClient.post<ParsedDocumentResult>('/parse/resume-file', payload, {
+        timeout: 180000,
+        ...(guestToken ? {header: {'X-Reffo-Guest-Token': guestToken}, omitAuthToken: true} : {}),
+      })
+      assertParsePrincipal(principal, principalKey)
       track('resume_parse_success', {parse_id: documentParseId(result), file_type: result.fileType})
       return result
     } catch (error) {
@@ -219,9 +245,18 @@ export class ParseApi {
   }
 
   async parseJobDescriptionImage(file: BrowserPickedFile): Promise<ParsedDocumentResult> {
-    const payload = await buildPayload(file, 'image/png', 'jobDescription')
     try {
-      const result = await apiClient.post<ParsedDocumentResult>('/parse/jd-image', payload, {timeout: 60000})
+      const session = await ensureParsePrincipal()
+      const guestToken = session ? null : getGenerationGuestToken()
+      const principal: GenerationTaskPrincipal = guestToken ? 'guest' : 'user'
+      const principalKey = getGenerationTaskSessionKey(principal)
+      const payload = await buildPayload(file, 'image/png', 'jobDescription', session, () => assertParsePrincipal(principal, principalKey))
+      assertParsePrincipal(principal, principalKey)
+      const result = await apiClient.post<ParsedDocumentResult>('/parse/jd-image', payload, {
+        timeout: 60000,
+        ...(guestToken ? {header: {'X-Reffo-Guest-Token': guestToken}, omitAuthToken: true} : {}),
+      })
+      assertParsePrincipal(principal, principalKey)
       track('jd_parse_success', {parse_id: documentParseId(result)})
       return result
     } catch (error) {

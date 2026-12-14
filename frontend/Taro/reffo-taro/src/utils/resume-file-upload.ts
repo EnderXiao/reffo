@@ -36,6 +36,7 @@ interface PickAndParseResumeFileOptions {
   onFileSelected?: (file: Omit<ParsedResumeUploadFile, 'extractedText'>) => void
   onProgress?: (progress: number) => void
   allowGuest?: boolean
+  beforePdfUpload?: () => Promise<void>
 }
 
 function wait(duration: number) {
@@ -72,6 +73,7 @@ export async function pickAndParseResumeFile({
   onFileSelected,
   onProgress,
   allowGuest = false,
+  beforePdfUpload,
 }: PickAndParseResumeFileOptions = {}): Promise<ParsedResumeUploadFile | null> {
   const canPickBrowserFile = canUseBrowserFilePicker()
   const browserFile = canPickBrowserFile
@@ -129,6 +131,7 @@ export async function pickAndParseResumeFile({
       ? await readBrowserTextFile(selectedFile.file)
       : await readTextFile(selectedFile.path)
   } else if (extension === '.pdf') {
+    await beforePdfUpload?.()
     const parsedDocument = await parseApi.parseResumeFile(selectedFile, {landing: allowGuest})
     parseId = documentParseId(parsedDocument)
     extractedText = parsedDocument.markdown?.trim() || parsedDocument.rawText.trim()
