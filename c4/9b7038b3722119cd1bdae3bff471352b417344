@@ -1,0 +1,21 @@
+backend/src/repositories/resume-history-repository.ts
+  s_141806d3b8b4dc::t_2cc195bea3f8de 22
+backend/src/services/guest-generation-access.ts
+  s_141806d3b8b4dc::t_9cdc7489a5ca57 1-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c49b7038b3722119cd1bdae3bff471352b417344",
+  "prompts": {},
+  "sessions": {
+    "s_141806d3b8b4dc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a211c1-5a84-79f1-8e84-e70027fdd77c",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "xiaoganyun <xiaoganyun@xiaomi.com>"
+    }
+  }
+}
