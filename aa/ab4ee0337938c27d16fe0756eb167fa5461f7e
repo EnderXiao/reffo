@@ -1,0 +1,14 @@
+supabase/migrations/README.md
+  h_1edca6cb63ac1c 67-74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "aaab4ee0337938c27d16fe0756eb167fa5461f7e",
+  "prompts": {},
+  "humans": {
+    "h_1edca6cb63ac1c": {
+      "author": "xiaoganyun <xiaoganyun@xiaomi.com>"
+    }
+  }
+}
