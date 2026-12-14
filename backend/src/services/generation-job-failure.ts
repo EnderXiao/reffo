@@ -3,6 +3,7 @@ import type {GenerationJobFailure, GenerationJobStage} from '@/types/generation-
 import {V5WorkflowBlockedError} from '@/v5/errors'
 import {GenerationJobVersionError} from './generation-job-version'
 import {ResumeQuotaError} from './resume-quota'
+import {ResumeHistoryCommitError} from './resume-history-commit'
 import {sanitizeWritingRecoveryDiagnostics} from '@/v5/writing/recovery-diagnostics'
 
 const stageNames: Record<GenerationJobStage, string> = {
@@ -14,7 +15,7 @@ const runIdentifier = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/
 /** Persist correlation and error categories only, never model text or source details. */
 export function generationJobFailure(error: unknown, stage: GenerationJobStage, now = new Date().toISOString()) {
   const workflowError = error instanceof V5WorkflowBlockedError ? error : undefined
-  const knownError = workflowError ?? (error instanceof ResumeQuotaError || error instanceof GenerationJobVersionError ? error : undefined)
+  const knownError = workflowError ?? (error instanceof ResumeQuotaError || error instanceof GenerationJobVersionError || error instanceof ResumeHistoryCommitError ? error : undefined)
   const code = knownError && diagnosticCode.test(knownError.code) ? knownError.code : 'GENERATION_FAILED'
   const advice = recoveryAdviceForErrorCode(code)
   const runId = workflowError?.runId && runIdentifier.test(workflowError.runId) ? workflowError.runId : undefined
@@ -31,6 +32,12 @@ export function generationJobFailure(error: unknown, stage: GenerationJobStage, 
     message = error.message
     action = 'restart_with_current_release'
     retryable = true
+  } else if (error instanceof ResumeHistoryCommitError) {
+    message = error.code === 'RESUME_GENERATION_ORIGIN_CONFLICT'
+      ? '历史编号已被其他记录占用，已保留当前生成结果。'
+      : '简历保存版本发生冲突，当前正文已保留，请重试保存。'
+    retryable = error.code !== 'RESUME_GENERATION_ORIGIN_CONFLICT'
+    action = retryable ? 'retry_preserved_checkpoint' : 'inspect_history_origin'
   } else if (code === 'RESUME_STAGE_BUSY') {
     message = '相同内容正在处理中，已完成的步骤已保留，请稍后重试。'
     retryable = true

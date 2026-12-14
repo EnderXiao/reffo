@@ -2,6 +2,7 @@ import {describe, expect, test} from 'bun:test'
 import {V5WorkflowBlockedError} from '@/v5/errors'
 import {summarizeGenerationJob, type GenerationJob} from '@/types/generation-job'
 import {generationJobFailure} from './generation-job-failure'
+import {ResumeHistoryCommitError} from './resume-history-commit'
 
 describe('生成失败的可操作提示和安全诊断', () => {
   test('区分服务容量阻断与匹配结果校验，不把修复体积问题归因于用户材料', () => {
@@ -26,6 +27,13 @@ describe('生成失败的可操作提示和安全诊断', () => {
     expect(permanent.message).toContain('检查服务配置')
     expect(permanent.message).not.toContain('重试')
     expect(JSON.stringify(permanent)).not.toContain('secret provider')
+  })
+
+  test('历史来源冲突保留具体错误码并停止盲目重试', () => {
+    const result = generationJobFailure(new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT', 'private history'), 'saving')
+    expect(result.failure).toMatchObject({code: 'RESUME_GENERATION_ORIGIN_CONFLICT', stage: 'saving', retryable: false})
+    expect(result.message).toContain('历史编号')
+    expect(JSON.stringify(result)).not.toContain('private history')
   })
 
   test('未知异常不将原始错误详情展示或保存到诊断', () => {

@@ -31,7 +31,7 @@ export class OcrParseWorkflow {
   }
 
   async run(input: ParseDocumentInput): Promise<OcrParseWorkflowResult> {
-    const runContext = createRunContext(`ocr:v1:${input.purpose}`, 'ocr_document_parse')
+    const runContext = { ...createRunContext(`ocr:v1:${input.purpose}`, 'ocr_document_parse'), ...(input.parseId ? {requestId:input.parseId,runId:input.parseId} : {}) }
     const steps: StepRunSnapshot[] = []
 
     await this.publishWorkflowStatus('workflow.started', runContext.runId, runContext.requestId, {
@@ -117,7 +117,7 @@ export class OcrParseWorkflow {
       return {
         ...parseStep.result,
         run_id: runContext.runId,
-        parse_id: runContext.runId,
+        parse_id: input.parseId ?? runContext.runId,
         step_statuses: steps,
       }
     } catch (error) {

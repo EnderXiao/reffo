@@ -4,7 +4,7 @@ import type {ResumeHistoryRecord, SaveResumeHistoryInput} from '@/types'
 
 export class ResumeHistoryCommitError extends Error {
   readonly status = 409
-  constructor(readonly code: 'RESUME_COMMIT_CONFLICT' | 'RESUME_VERSION_CONFLICT', message: string) {super(message); this.name = 'ResumeHistoryCommitError'}
+  constructor(readonly code: 'RESUME_COMMIT_CONFLICT' | 'RESUME_VERSION_CONFLICT' | 'RESUME_GENERATION_ORIGIN_CONFLICT', message: string) {super(message); this.name = 'ResumeHistoryCommitError'}
 }
 
 export function historyCommitDigest(input: SaveResumeHistoryInput) {

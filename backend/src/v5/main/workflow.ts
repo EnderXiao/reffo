@@ -145,6 +145,7 @@ export interface V5WorkflowInput {
   workflowTimeoutMs?: number
   signal?: AbortSignal
   onAnalysisSucceeded?: () => void | Promise<void>
+  onMatchingPhase?: (phase: 'job_analysis' | 'matching') => void | Promise<void>
 }
 
 /** 仅供服务端适配器保存/恢复，HTTP 请求不能提供这些可信证据。 */
@@ -646,7 +647,7 @@ export class V5ResumeOptimizationWorkflow {
   }
 
   async matchResume(input: V5WorkflowInput, extraction: V5ResumeExtractionResult): Promise<V5MatchingCheckpoint> {
-    const result = await this.runStages(input, { stopAfterMatching: true, extraction })
+    const result = await this.runStages(input, { stopAfterMatching: true, extraction, onMatchingPhase: input.onMatchingPhase })
     if ('artifact' in result) throw new Error('V5_MATCH_STAGE_OVERRUN')
     return result
   }
@@ -730,6 +731,7 @@ export class V5ResumeOptimizationWorkflow {
     stopAfterMatching?: boolean
     extraction?: V5ResumeExtractionResult
     matching?: V5MatchingCheckpoint
+    onMatchingPhase?: V5WorkflowInput['onMatchingPhase']
   } = {}): Promise<V5WorkflowResult | V5MatchingCheckpoint> {
     const {result} = await runHarnessedRequest({
       workflowVersion: V5_WORKFLOW_VERSION,
@@ -746,6 +748,7 @@ export class V5ResumeOptimizationWorkflow {
     stopAfterMatching?: boolean
     extraction?: V5ResumeExtractionResult
     matching?: V5MatchingCheckpoint
+    onMatchingPhase?: V5WorkflowInput['onMatchingPhase']
   }, harness: HarnessedRequestContext): Promise<V5WorkflowResult | V5MatchingCheckpoint> {
 
     const runtime = this.createRuntime(input.workflowTimeoutMs ?? 600000, harness, input.signal)
@@ -843,6 +846,7 @@ export class V5ResumeOptimizationWorkflow {
       await setState('resume_extracted')
       if (!resume.extraction) await input.onAnalysisSucceeded?.()
 
+      if (resume.stopAfterMatching) await resume.onMatchingPhase?.('job_analysis')
       await setState('job_extracting')
       const jobCandidate = await runtime.execute({
         plugin: {
@@ -899,6 +903,7 @@ export class V5ResumeOptimizationWorkflow {
       let jobFitMap: JobFitMap | undefined = resume.matching?.jobFitMap
       await setState('job_extracted')
 
+      if (resume.stopAfterMatching) await resume.onMatchingPhase?.('matching')
       await setState('matching')
       const matchAnalysis = await runtime.execute({
         plugin: {
@@ -971,8 +976,6 @@ export class V5ResumeOptimizationWorkflow {
       if (targetedCandidate && !jobFitMap) throw new Error('JOB_TARGETING_FIT_MAP_MISSING')
       const targeting = targetedCandidate && jobFitMap ? { profile: targetedCandidate.jobSuccessProfile, targets: jobTargets, fit: jobFitMap } : undefined
       if (targeting) await this.onTargetingAnalysis?.(targeting)
-      const targetingScores = actionEvidenceScores(targeting ? targetingEvidenceScores(targeting.fit, targeting.targets, resumeEvidenceBundle) : undefined, actionPlan)
-      const writingFocus = actionWritingFocus(targeting ? buildWritingFocus({resume: resumeEvidenceBundle, targets: targeting.targets, fit: targeting.fit}) : undefined, actionPlan, resumeEvidenceBundle)
       await setState('matched')
 
       if (resume.stopAfterMatching) {
@@ -994,6 +997,8 @@ export class V5ResumeOptimizationWorkflow {
         }
       }
 
+      const targetingScores = actionEvidenceScores(targeting ? targetingEvidenceScores(targeting.fit, targeting.targets, resumeEvidenceBundle) : undefined, actionPlan)
+      const writingFocus = actionWritingFocus(targeting ? buildWritingFocus({resume: resumeEvidenceBundle, targets: targeting.targets, fit: targeting.fit}) : undefined, actionPlan, resumeEvidenceBundle)
       const { strategyProfile, generationPolicy } = await runtime.execute({
         plugin: {
           id: 'adaptive-policy',
@@ -1037,45 +1042,52 @@ export class V5ResumeOptimizationWorkflow {
           ...(generationPolicy.projectSelectionPolicy ? {projectSelectionTarget: 1} : {}),
           fallbackPolicy: 'source_preserving' as const,
         }
-        const profileCandidates = new Map([
-          ['adaptive_primary', strategyProfile],
-          ['conservative', conservativeProfile],
-        ])
-        const policyCandidates = new Map([
-          ['adaptive_primary', generationPolicy],
-          ['conservative', sourcePreservingPolicy],
-        ])
-        const resolutionStep = await runStep({
-          runContext,
-          eventBus: this.eventBus,
-          stepName: 'v5_p04_strategy_resolution',
-          timeoutMs: Math.min(60000, remaining()),
-          execute: stepContext => runV5StructuredStage<StrategyResolution>({
-            component: 'P04',
-            envelope: this.envelope(runContext.runId, {
-              candidateProfiles: [...profileCandidates].map(([id, value]) => ({ id, value })),
-              candidatePolicies: [...policyCandidates].map(([id, value]) => ({ id, value })),
-              ambiguityReasons: strategyProfile.reasons,
-            relevantEvidenceAtoms: buildCompactMatchingResumeContext(resumeEvidenceBundle).evidenceAtoms,
-              requirementMatches: matchAnalysis.requirementMatches,
-            }),
-            options: {
-              provider: this.provider,
-              eventBus: this.eventBus,
-              stepContext,
-              repairAttempt: 0,
-              inputDocumentIds: [sourceDocument.canonicalDocument.documentId, jobDocument.canonicalDocument.documentId],
-            },
-          }).then(result => result.value),
-        })
-        steps.push(resolutionStep.step)
-        const selectedPairIsValid = resolutionStep.result.selectedProfileId === resolutionStep.result.selectedPolicyId
-        strategyProfile = selectedPairIsValid
-          ? profileCandidates.get(resolutionStep.result.selectedProfileId) ?? conservativeProfile
-          : conservativeProfile
-        generationPolicy = selectedPairIsValid
-          ? policyCandidates.get(resolutionStep.result.selectedPolicyId) ?? sourcePreservingPolicy
-          : sourcePreservingPolicy
+        if (this.entryWritingPolicy === ENTRY_WRITING_POLICY) {
+          // The public entry-writing path has one conservative, server-owned answer;
+          // do not spend a separate model call choosing between that and the adaptive candidate.
+          strategyProfile = conservativeProfile
+          generationPolicy = sourcePreservingPolicy
+        } else {
+          const profileCandidates = new Map([
+            ['adaptive_primary', strategyProfile],
+            ['conservative', conservativeProfile],
+          ])
+          const policyCandidates = new Map([
+            ['adaptive_primary', generationPolicy],
+            ['conservative', sourcePreservingPolicy],
+          ])
+          const resolutionStep = await runStep({
+            runContext,
+            eventBus: this.eventBus,
+            stepName: 'v5_p04_strategy_resolution',
+            timeoutMs: Math.min(60000, remaining()),
+            execute: stepContext => runV5StructuredStage<StrategyResolution>({
+              component: 'P04',
+              envelope: this.envelope(runContext.runId, {
+                candidateProfiles: [...profileCandidates].map(([id, value]) => ({ id, value })),
+                candidatePolicies: [...policyCandidates].map(([id, value]) => ({ id, value })),
+                ambiguityReasons: strategyProfile.reasons,
+                relevantEvidenceAtoms: buildCompactMatchingResumeContext(resumeEvidenceBundle).evidenceAtoms,
+                requirementMatches: matchAnalysis.requirementMatches,
+              }),
+              options: {
+                provider: this.provider,
+                eventBus: this.eventBus,
+                stepContext,
+                repairAttempt: 0,
+                inputDocumentIds: [sourceDocument.canonicalDocument.documentId, jobDocument.canonicalDocument.documentId],
+              },
+            }).then(result => result.value),
+          })
+          steps.push(resolutionStep.step)
+          const selectedPairIsValid = resolutionStep.result.selectedProfileId === resolutionStep.result.selectedPolicyId
+          strategyProfile = selectedPairIsValid
+            ? profileCandidates.get(resolutionStep.result.selectedProfileId) ?? conservativeProfile
+            : conservativeProfile
+          generationPolicy = selectedPairIsValid
+            ? policyCandidates.get(resolutionStep.result.selectedPolicyId) ?? sourcePreservingPolicy
+            : sourcePreservingPolicy
+        }
             }
             await setState('policy_ready')
             return { strategyProfile, generationPolicy }

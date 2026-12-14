@@ -143,33 +143,21 @@ describe('访客简历生成基准接续', () => {
     `, 'supabase')
   })
 
-  test('Landing generate 返回独立 completion 凭证，原 matching/source 检查点继续归访客', () => {
+  test('旧Landing标记不能绕过统一任务授权直接调用generate', () => {
     runIsolated(`
       import {mvpRoutes} from './src/routes/mvp.ts'
+      import {env} from './src/config/env.ts'
       import {v5SingleStepAdapter} from './src/v5/single-step-adapter.ts'
-      import presets from './src/config/landing-presets.json'
-      const sourceToken = await repository.save('guest', {kind: 'resume', source: 'source stays private'})
-      const matchingToken = await repository.save('guest', {kind: 'matching', resumeToken: sourceToken, generated: {completionDocument: document}})
-      const generatedCompletionToken = await saveCompletionBaseline('guest',document)
-      const originalGenerate = v5SingleStepAdapter.generate
-      v5SingleStepAdapter.generate = async (_structured, _matching, owner) => {
-        assert.equal(owner, 'guest')
-        return {runId: 'guest-run', steps: [], data: {optimized_resume: '- 主导门店流程优化。', completion_document: document, completion_context: generatedCompletionToken, changes_summary: [], improvement_score: 0}}
-      }
+      const previousRequired=env.AUTH_REQUIRED;env.AUTH_REQUIRED=true
+      let calls=0
+      const original=v5SingleStepAdapter.generate
+      v5SingleStepAdapter.generate=async()=>{calls++;throw new Error('must not invoke model')}
       try {
-        const response = await mvpRoutes.handle(new Request('http://localhost/api/v1/mvp/generate', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Reffo-Completion-Schema':'resume-completion-v4'}, body: JSON.stringify({structured_resume: {}, matching: {}, landing: true, preset_jd_id: Object.keys(presets)[0]})}))
-        assert.equal(response.status, 200)
-        const body = await response.json()
-        const token = body.data.completion_context
-        assert.match(token, /^[a-f0-9]{64}$/)
-        assert.notEqual(token, matchingToken)
-        assert.equal((await repository.load(token, 'guest')).payload.kind, 'completion')
-        assert.deepEqual(await loadCompletionBaseline('signed-in-user', processResult(token)), document)
-        assert.equal((await repository.load(matchingToken, 'guest')).payload.kind, 'matching')
-        assert.equal((await repository.load(sourceToken, 'guest')).payload.kind, 'resume')
-        await assert.rejects(repository.load(matchingToken, 'signed-in-user'))
-        await assert.rejects(repository.load(sourceToken, 'signed-in-user'))
-      } finally {v5SingleStepAdapter.generate = originalGenerate}
+        const response=await mvpRoutes.handle(new Request('http://localhost/api/v1/mvp/generate',{method:'POST',headers:{'Content-Type':'application/json','X-Reffo-Completion-Schema':'resume-completion-v4'},body:JSON.stringify({structured_resume:{},matching:{},landing:true,preset_jd_id:'software'})}))
+        assert.equal(response.status,401)
+        assert.equal((await response.json()).error.code,'AUTH_REQUIRED')
+        assert.equal(calls,0)
+      }finally{env.AUTH_REQUIRED=previousRequired;v5SingleStepAdapter.generate=original}
     `)
   })
 })

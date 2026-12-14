@@ -122,7 +122,37 @@ describe('生成任务的历史提交编号', () => {
     expect(output.historyId).toBe('JD-11111111-1111-4111-8111-111111111111')
     // 面试阶段的进度已收敛为 done，收尾写入与它内容一致，因此命中同一条提交（幂等回放），
     // 关键是不再出现同一编号对应不同内容的情况。
-    expect(output.commits).toEqual({total: 4, distinctIds: 4})
+    expect(output.commits).toEqual({total: 1, distinctIds: 1})
+  })
+
+  test('真实SQLite中预占的手工历史不会被worker认领或覆盖', () => {
+    const output = isolated(`
+      import {GenerationJobWorker} from './src/services/generation-jobs.ts'
+      import {SqliteResumeHistoryRepository} from './src/repositories/resume-history-repository.sqlite.ts'
+      const histories = new SqliteResumeHistoryRepository()
+      const owner = {userId: 'collision-owner', useServiceRole: true}
+      const id = '11111111-1111-4111-8111-111111111111'
+      histories.save(owner, {id: 'JD-' + id, position: '岗位', company: '公司', name: '候选人',
+        created_at: '2026-11-25', quality_score: 80, match_score: 70, tags: [],
+        resume_content: '# 原始简历', jd_content: '岗位要求', optimized_content: '# 人工保留稿', server_generated: true})
+      let job = {id, user_id: owner.userId, principal_kind: 'user', status: 'running', stage: 'analysis',
+        background: false, read_at: null, confirmed_at: null, history_id: null, error: null,
+        created_at: '2026-11-25', updated_at: '2026-11-25', lease_token: 'test-lease',
+        lease_expires_at: '2099-01-01', quota_charged: false,
+        payload: {input: {resume_markdown: '# 任务源简历', jd_text: '目标岗位要求', company: '公司', position: '岗位', location: ''}}}
+      let modelCalls = 0
+      const model = async () => {modelCalls++; throw new Error('must not execute')}
+      const repository = {patch: async (_user, _id, changes) => (job = {...job, ...changes}),
+        renew: async () => job, quota: async () => undefined, claim: async () => null}
+      const worker = new GenerationJobWorker(repository, {analyze: model, match: model, generate: model, interview: model}, histories)
+      const originalError = console.error
+      console.error = () => undefined
+      try {await worker.execute(job)} finally {console.error = originalError}
+      console.log(JSON.stringify({status: job.status, failure: job.payload.failure?.code, historyId: job.history_id,
+        body: histories.findById(owner, 'JD-' + id).optimized_content, modelCalls}))
+    `)
+    expect(output).toEqual({status: 'failed', failure: 'RESUME_GENERATION_ORIGIN_CONFLICT', historyId: null,
+      body: '# 人工保留稿', modelCalls: 0})
   })
 
   test('服务端生成写入不受客户端补全基准校验拦截', () => {

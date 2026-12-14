@@ -17,14 +17,11 @@ import {saveCompletionBaseline} from '@/services/resume-completion-baseline'
 import {resumeEvidenceBundleSchema,jobRequirementBundleSchema,canonicalMatchAnalysisSchema} from '@/v5/schemas'
 import {validateCompletionDocument, isCompletionV4, serializeDraft} from '@/shared/resume-completion'
 import { createTrustedResumeExtractionCache } from '@/v5/resume-extraction-cache'
-import { V5ResumeOptimizationWorkflow, type V5MatchingCheckpoint } from '@/v5/main/workflow'
+import { V5ResumeOptimizationWorkflow, type V5MatchingCheckpoint, type V5WorkflowInput } from '@/v5/main/workflow'
 import { toResumeAnalysis, toMatchAnalysis, toLegacyMvpProcessResponse, toInterviewPreparation } from '@/v5/main/compatibility'
-import { V5_WORKFLOW_VERSION, type V5ResumeExtractionResult, type V5WorkflowResult } from '@/v5/types'
+import type { V5ResumeExtractionResult, V5WorkflowResult } from '@/v5/types'
 import type { ResumeAnalysis, InterviewSuggestions } from '@/types'
-import manifest from '@/v5/prompts/manifest.json'
 import { deliveredResumeMarkdown } from '@/v5/delivery-markdown'
-import { ENTRY_WRITING_POLICY, SKELETON_POLICY_VERSION } from '@/v5/writing/entries'
-import { V5_PROMPT_BUDGET_VERSION, V5_PROMPT_MAX_OUTPUT_TOKENS } from '@/v5/prompt-compiler'
 import {MATCHING_REQUEST_TIMEOUT_MS} from '@/v5/targeting/matching-budget'
 
 export const V5_ANALYSIS_CACHE_VERSION = 'v5-analysis-result-cache-v1'
@@ -139,6 +136,10 @@ export interface AnalyzeRequestOptions {
   onCacheMiss?: () => Promise<void>
 }
 
+export interface MatchRequestOptions {
+  onPhase?: V5WorkflowInput['onMatchingPhase']
+}
+
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new V5CheckpointError()
   return value as Record<string, unknown>
@@ -146,6 +147,23 @@ function record(value: unknown): Record<string, unknown> {
 function resumeDigest(value: unknown) {
   const {_v5_context: _token, ...resume} = record(value)
   return createCanonicalDigest(resume)
+}
+function resumeExtractionFingerprint(value: unknown) {
+  const extraction = record(value)
+  if (!extraction.canonicalSourceDocument || !extraction.resumeExtractionCandidate || !extraction.resumeEvidenceBundle) {
+    throw new V5CheckpointError()
+  }
+  const normalizeRequestLocalIds = (item: unknown): unknown => {
+    if (Array.isArray(item)) return item.map(normalizeRequestLocalIds)
+    if (!item || typeof item !== 'object') return item
+    return Object.fromEntries(Object.entries(item as Record<string, unknown>).map(([key, child]) =>
+      [key, key === 'documentId' ? null : normalizeRequestLocalIds(child)]))
+  }
+  return createCanonicalDigest({
+    canonicalSourceDocument: normalizeRequestLocalIds(extraction.canonicalSourceDocument),
+    resumeExtractionCandidate: extraction.resumeExtractionCandidate,
+    resumeEvidenceBundle: normalizeRequestLocalIds(extraction.resumeEvidenceBundle),
+  })
 }
 function checkpoint(value: unknown): Checkpoint {
   const row = record(value)
@@ -220,22 +238,25 @@ export class V5SingleStepAdapter {
     return {stored, token: token as string}
   }
 
-  async match(structured: unknown, jd: string, owner: string) {
+  async match(structured: unknown, jd: string, owner: string, options: MatchRequestOptions = {}) {
     const {stored, token: resumeToken} = await this.resume(structured, owner)
     // Matching may perform bounded structured-output continuation calls when
     // the provider truncates a response. Keep the workflow budget above the
     // individual provider call budget so recoverable truncation is not turned
     // into a premature workflow timeout.
     const budgetTimeoutMs = sessionStepTimeoutMs(stored.budget, MATCHING_REQUEST_TIMEOUT_MS)
+    await options.onPhase?.('job_analysis')
     const cached = await this.stageCache.resolve<V5MatchingCheckpoint>({owner,stage:'matching',timeoutMs: budgetTimeoutMs,
-      dependency:{extraction: stored.extraction.resumeEvidenceBundle, jd: canonicalizeSourceDocument(jd,'stage-jd').canonicalDocument.sha256},
+      dependency:{extraction: resumeExtractionFingerprint(stored.extraction), jd: canonicalizeSourceDocument(jd,'stage-jd').canonicalDocument.sha256},
       sourceDigest: stored.sourceDigest ?? canonicalizeSourceDocument(stored.source,'stage-source').canonicalDocument.sha256,
-      compute: ({timeoutMs,signal}) => this.workflow(owner).matchResume({resumeMarkdown: stored.source,jobDescription:jd,workflowTimeoutMs:Math.min(budgetTimeoutMs,timeoutMs),signal},stored.extraction),
+      compute: ({timeoutMs,signal}) => this.workflow(owner).matchResume({resumeMarkdown: stored.source,jobDescription:jd,workflowTimeoutMs:Math.min(budgetTimeoutMs,timeoutMs),signal,onMatchingPhase:phase => phase === 'matching' ? options.onPhase?.(phase) : undefined},stored.extraction),
       validate: (value): value is V5MatchingCheckpoint => !!value && typeof value === 'object' && (value as V5MatchingCheckpoint).state === 'matched'
         && jobRequirementBundleSchema.safeParse((value as V5MatchingCheckpoint).jobRequirementBundle).success
         && resumeEvidenceBundleSchema.safeParse((value as V5MatchingCheckpoint).extraction?.resumeEvidenceBundle).success
         && (()=>{const {actionPlan,...analysis}=(value as V5MatchingCheckpoint).matchAnalysis as V5MatchingCheckpoint['matchAnalysis'] & {actionPlan?:ResumeActionPlan};return canonicalMatchAnalysisSchema.safeParse(analysis).success && (!actionPlan || !validateActionPlan(actionPlan).length)})()})
     const result = cached.value
+    // A cache hit/coalesced computation skips workflow internals; still mark matching complete.
+    if (cached.cacheStatus === 'hit' || cached.cacheStatus === 'coalesced') await options.onPhase?.('matching')
     // Tokens are fresh request capabilities; cached artifacts never retain an old resume token.
     const budget = stored.budget
     const token = await this.repository.save(owner, {kind:'matching',resumeToken,checkpoint:result,
@@ -247,12 +268,29 @@ export class V5SingleStepAdapter {
   }
 
   private async matching(structured: unknown, matching: unknown, owner: string) {
-    const {token: resumeToken} = await this.resume(structured, owner)
+    const {stored: currentResume, token: resumeToken} = await this.resume(structured, owner)
     const token = record(record(matching).jd_structure)._v5_context
     const row = await this.repository.load(token, owner)
     const stored = checkpoint(row.payload)
-    if (stored.kind !== 'matching' || stored.resumeToken !== resumeToken
-      || (stored.stageFingerprint && stored.stageFingerprint !== resumeStageFingerprint('matching'))) throw new V5CheckpointError()
+    if (stored.kind !== 'matching' || stored.stageFingerprint !== resumeStageFingerprint('matching')) throw new V5CheckpointError()
+    if (stored.resumeToken !== resumeToken) {
+      // An analysis cache hit may issue a fresh capability for the same source.
+      // Follow the old parent token; reuse requires the same owner, source and P01 implementation.
+      const parent = checkpoint((await this.repository.load(stored.resumeToken, owner)).payload)
+      const expectedExtractionFingerprint = resumeStageFingerprint('extraction')
+      const currentSourceDigest = currentResume.sourceDigest
+        ?? canonicalizeSourceDocument(currentResume.source, 'stage-source').canonicalDocument.sha256
+      const matchingSourceDigest = stored.sourceDigest
+        ?? canonicalizeSourceDocument(stored.checkpoint.input.resumeMarkdown, 'stage-source').canonicalDocument.sha256
+      const parentSourceDigest = parent.kind === 'resume' ? parent.sourceDigest
+        ?? canonicalizeSourceDocument(parent.source, 'stage-source').canonicalDocument.sha256 : undefined
+      if (parent.kind !== 'resume' || parent.stageFingerprint !== expectedExtractionFingerprint
+        || currentResume.stageFingerprint !== expectedExtractionFingerprint
+        || parentSourceDigest !== currentSourceDigest || matchingSourceDigest !== currentSourceDigest
+        || parent.extraction.canonicalSourceDocument.sha256 !== currentResume.extraction.canonicalSourceDocument.sha256) {
+        throw new V5CheckpointError()
+      }
+    }
     return {row, stored}
   }
 
