@@ -1,0 +1,36 @@
+frontend/Taro/reffo-taro/src/services/__tests__/api.test.ts
+  h_1edca6cb63ac1c 152-178
+frontend/Taro/reffo-taro/src/services/__tests__/backgroundGeneration.test.ts
+  h_1edca6cb63ac1c 3-11,14,16-22,25-29,31-35,38-49,52-67,69-137,139-140,143-146,148-151,153-185,187-205,207-223,225-231,235,239-242,244-245,248-250,252-265
+frontend/Taro/reffo-taro/src/services/__tests__/guestGenerationSession.test.ts
+  h_1edca6cb63ac1c 1-73
+frontend/Taro/reffo-taro/src/services/__tests__/parse.test.ts
+  h_1edca6cb63ac1c 5-6,9,14-18,44-49,70-119
+frontend/Taro/reffo-taro/src/services/api.ts
+  h_1edca6cb63ac1c 4,9-10,110,140-141,143-151,153,225,250-253,255-257,277,299,301,325,345
+frontend/Taro/reffo-taro/src/services/backgroundGeneration.ts
+  h_1edca6cb63ac1c 1,3-24,29-36,53,59-70,82-92,94-102,104-207,209-210,213-215,217-221,226,232-234,236-263,265-284,286-289,293-304,306-346,348-359,363-379,385-397,399-405,407-409,411-413,415-474,476-477,479-485,487,489-613,615-620,624-651,653-686
+frontend/Taro/reffo-taro/src/services/guestGenerationSession.ts
+  h_1edca6cb63ac1c 1-61
+frontend/Taro/reffo-taro/src/services/parse.ts
+  h_1edca6cb63ac1c 4-6,46-59,193-194,198,227-238,249-259
+frontend/Taro/reffo-taro/src/services/resumeHistory.ts
+  h_1edca6cb63ac1c 8,108
+frontend/Taro/reffo-taro/src/services/runtime-config.ts
+  h_1edca6cb63ac1c 6,67
+frontend/Taro/reffo-taro/src/utils/result-session.ts
+  h_1edca6cb63ac1c 22-23
+frontend/Taro/reffo-taro/src/utils/resume-file-upload.ts
+  h_1edca6cb63ac1c 39,76,134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b1ee3cfd86e9fb687a68bac0c53ab1a925249b81",
+  "prompts": {},
+  "humans": {
+    "h_1edca6cb63ac1c": {
+      "author": "xiaoganyun <xiaoganyun@xiaomi.com>"
+    }
+  }
+}
