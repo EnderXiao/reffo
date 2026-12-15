@@ -717,6 +717,7 @@ export default function PageView({
   )
   const isResumeReady = progress.optimized === 'done'
   const isComplete = isResumeReady
+  const isBackgroundComplete = enteredFromCard || progress.interview === 'done'
   const stageAvailability: Record<ResultStageKey, boolean> = {
     analysis: progress.matching === 'done',
     resume: isResumeReady,
@@ -1215,7 +1216,7 @@ export default function PageView({
     <View
       ref={rootRef as any}
       className={classNames('reffo-result', {
-        'reffo-result--progress-complete': isComplete,
+        'reffo-result--progress-complete': isBackgroundComplete,
         'reffo-result--from-card': enteredFromCard,
         'reffo-result--from-generation': !enteredFromCard,
         'reffo-result--from-landing': enteredFromLanding,

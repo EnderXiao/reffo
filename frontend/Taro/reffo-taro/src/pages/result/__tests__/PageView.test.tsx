@@ -122,6 +122,22 @@ describe('结果页', () => {
     expect(handleComplete).toHaveBeenCalledTimes(1)
   })
 
+  test('面试仍在生成时背景停在简历阶段，不提前全绿', () => {
+    const props = {
+      ...model,
+      progress: {...model.progress, interview: 'generating' as const},
+      progressPercent: 66.667,
+    }
+    const {container, rerender} = render(<PageView {...props} />)
+    const root = container.querySelector('.reffo-result') as HTMLElement
+
+    expect(root.className).not.toContain('reffo-result--progress-complete')
+    expect(root.style.getPropertyValue('--reffo-result-progress')).toBe('66.667%')
+
+    rerender(<PageView {...props} progress={{...props.progress, interview: 'done' as const}} progressPercent={100} />)
+    expect(container.querySelector('.reffo-result')?.className).toContain('reffo-result--progress-complete')
+  })
+
   test('从卡片返回先退场结果内容，再执行页面缩卡', () => {
     jest.useFakeTimers()
     Object.defineProperty(document, 'startViewTransition', {
