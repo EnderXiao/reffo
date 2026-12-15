@@ -44,8 +44,9 @@ function workerHarness(initial: GenerationJob, options: {existingHistory?: Resum
   }
   const histories: ConstructorParameters<typeof GenerationJobWorker>[2] = {
     findById: async () => options.existingHistory ?? null,
-    save: async () => {calls.historySave++; return {id: `JD-${current.id}`} as ResumeHistoryRecord},
-    update: async () => {calls.historySave++; return {id: `JD-${current.id}`} as ResumeHistoryRecord},
+    findGenerated: async () => options.existingHistory ?? null,
+    saveGenerated: async (_owner, _jobId, _inputDigest, input) => {calls.historySave++; return {...input,id: `JD-${current.id}`} as ResumeHistoryRecord},
+    updateGenerationMetadata: async () => {throw new Error('No persisted history expected')},
   }
   return {worker: new GenerationJobWorker(repository, adapter, histories, () => fingerprint),
     getJob: () => current, calls}

@@ -20,6 +20,7 @@ import {dashboardDiagnosticsRoutes} from '@/routes/dashboard-diagnostics'
 import {dashboardPagesRoutes} from '@/routes/dashboard-pages'
 import {trackingRequirementRoutes} from '@/routes/tracking-requirements'
 import {generationJobWorker} from '@/services/generation-jobs'
+import {guestGenerationRepository} from '@/repositories/guest-generation-repository'
 import {resumeExportRoutes} from '@/routes/resume-export'
 import {cleanupResumeTransientData} from '@/services/resume-transient-data'
 import {cleanupProviderCallEvents} from '@/services/provider-call-recorder'
@@ -43,6 +44,7 @@ async function bootstrap() {
   }
 
   // 创建 Elysia 应用
+  let serving: ReturnType<typeof Bun.serve> | undefined
   const app = new Elysia()
     // Swagger 文档
     .use(
@@ -71,7 +73,7 @@ async function bootstrap() {
       cors({
         origin: Array.isArray(env.CORS_ORIGIN) ? [...env.CORS_ORIGIN, ...env.DASHBOARD_ALLOWED_ORIGINS] : env.CORS_ORIGIN,
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-        allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Reffo-Completion-Schema', 'X-Request-Id'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Reffo-Completion-Schema', 'X-Reffo-Guest-Token', 'X-Request-Id'],
         credentials: true,
         exposeHeaders: ['X-Request-Id', 'Retry-After'],
       })
@@ -107,12 +109,15 @@ async function bootstrap() {
     .use(dashboardPagesRoutes)
     .use(trackingRequirementRoutes)
     // 启动服务
-  Bun.serve({
+  serving = Bun.serve({
     hostname: env.HOST,
     port: env.PORT,
     fetch: (request) => {
+      // SSE has its own heartbeat and capability expiry; Bun's default idle timeout races the first ping.
+      if (new URL(request.url).pathname === '/api/v1/generation-jobs/events') serving?.timeout(request, 0)
       const traceId = request.headers.get('x-request-id') ?? crypto.randomUUID()
-      return requestTraceStorage.run({ traceId }, () => app.handle(request))
+      const remoteAddress = serving?.requestIP(request)?.address
+      return requestTraceStorage.run({ traceId, remoteAddress }, () => app.handle(request))
     },
   })
 
@@ -121,7 +126,7 @@ async function bootstrap() {
   startResumeExportCleanup()
   registerResumeActionEvaluator(evaluateResumeAction)
   startResumeReviewWorker()
-  const transientCleanup=setInterval(()=>{void Promise.all([cleanupResumeTransientData(),cleanupProviderCallEvents()]).catch(()=>console.error('[Retention] 短期数据清理暂未完成'))},60_000)
+  const transientCleanup=setInterval(()=>{void Promise.all([cleanupResumeTransientData(),cleanupProviderCallEvents(),guestGenerationRepository.cleanup()]).catch(()=>console.error('[Retention] 短期数据清理暂未完成'))},60_000)
   transientCleanup.unref?.()
   generationJobWorker.start()
 

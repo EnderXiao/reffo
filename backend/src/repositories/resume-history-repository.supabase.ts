@@ -4,7 +4,7 @@ import type { ResumeHistoryRepositoryContract } from '@/repositories/interfaces'
 import {buildResumeReviewTasks} from '@/services/resume-review-service'
 import {assertExpectedHistory, historyCommitDigest, historyDocumentRef, ResumeHistoryCommitError} from '@/services/resume-history-commit'
 import { createSupabaseRestClient } from '@/repositories/supabase/client'
-import type { ResumeHistoryRecord, SaveResumeHistoryInput, UpdateResumeHistoryInput } from '@/types'
+import type { ResumeHistoryRecord, ResultSessionProgressRecord, SaveResumeHistoryInput, UpdateResumeHistoryInput } from '@/types'
 import {prepareResumeHistorySnapshot, ResumeCompletionSnapshotError, withoutPendingCompletionEdits} from '@/services/resume-completion-snapshot'
 
 const HISTORY_ID_PREFIX = 'JD'
@@ -141,6 +141,27 @@ export class SupabaseResumeHistoryRepository implements ResumeHistoryRepositoryC
     return rows.map(row => row.id)
   }
 
+  async findGenerated(context:RequestUserContext,jobId:string,inputDigest:string):Promise<ResumeHistoryRecord|null> {
+    if(!context.useServiceRole||!jobId||!/^[a-f0-9]{64}$/.test(inputDigest))throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','生成历史来源无效')
+    const client=createSupabaseRestClient({useServiceRole:true})
+    const origins=await client.request<Array<{history_id:string;input_digest:string}>>('/rest/v1/resume_generation_history_origins',{searchParams:{owner_id:'eq.'+context.userId,job_id:'eq.'+jobId,limit:1,select:'history_id,input_digest'}})
+    const origin=origins[0]
+    if(!origin){if(await this.findById(context,'JD-'+jobId))throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','历史编号已被其他内容占用');return null}
+    if(origin.input_digest!==inputDigest||origin.history_id!=='JD-'+jobId)throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','历史编号已被其他内容占用')
+    const current=await this.findById(context,origin.history_id)
+    if(!current)throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','生成历史记录已删除')
+    return current
+  }
+
+  async saveGenerated(context:RequestUserContext,jobId:string,inputDigest:string,input:SaveResumeHistoryInput):Promise<ResumeHistoryRecord> {
+    if(!context.useServiceRole||input.id!=='JD-'+jobId||!input.server_generated||input.generation_origin?.jobId!==jobId||input.generation_origin.inputDigest!==inputDigest||!/^[a-f0-9]{64}$/.test(inputDigest))throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','生成历史来源无效')
+    const row=toSaveRow(context,input.id,input,new Date().toISOString())
+    const tasks=buildResumeReviewTasks(context.userId,mapRowToRecord(row))
+    const result=await createSupabaseRestClient({useServiceRole:true}).request<{record?:ResumeHistoryRow;conflict?:string}>('/rest/v1/rpc/commit_generated_resume_history',{method:'POST',body:{p_owner_id:context.userId,p_job_id:jobId,p_input_digest:inputDigest,p_record:row,p_tasks:tasks.map(task=>({id:task.id,owner_id:task.ownerId,history_id:task.historyId,document_id:task.documentId,revision:task.revision,resolved_digest:task.resolvedDigest,action_id:task.actionId,input_digest:task.inputDigest,task_generation:task.taskGeneration})),p_source_digest:canonicalizeSourceDocument(input.resume_content,'stage-source').canonicalDocument.sha256}})
+    if(result.conflict||!result.record)throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','历史编号已被其他内容占用或输入已改变')
+    return mapRowToRecord(result.record)
+  }
+
   async save(context: RequestUserContext, input: SaveResumeHistoryInput, requestDigestOverride?: string): Promise<ResumeHistoryRecord> {
     const requestDigest = requestDigestOverride ?? historyCommitDigest(input)
     const client = createSupabaseRestClient({useServiceRole: true})
@@ -197,6 +218,31 @@ export class SupabaseResumeHistoryRepository implements ResumeHistoryRepositoryC
     })
 
     return rows[0] ? mapRowToRecord(rows[0]) : null
+  }
+
+  async updateGenerationMetadata(
+    context: RequestUserContext,
+    previous: ResumeHistoryRecord,
+    processMetadata: unknown,
+    progress: ResultSessionProgressRecord
+  ): Promise<ResumeHistoryRecord | null> {
+    const result = await createSupabaseRestClient({useServiceRole: true}).request<
+      {record?: ResumeHistoryRow; conflict?: string}
+    >('/rest/v1/rpc/update_generation_interview_sidecar', {
+      method: 'POST',
+      body: {
+        p_owner_id: context.userId,
+        p_history_id: previous.id,
+        p_expected_updated_at: previous.updated_at,
+        p_expected_process_result: previous.process_result ?? null,
+        p_process_metadata: processMetadata ?? null,
+        p_progress: progress,
+      },
+    })
+    if (result?.conflict || !result?.record) {
+      return null
+    }
+    return mapRowToRecord(result.record)
   }
 
   async update(

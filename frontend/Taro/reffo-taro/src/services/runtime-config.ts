@@ -3,6 +3,7 @@ import {apiClient} from './api';
 export type RuntimeAppEnv = 'local' | 'nonprod' | 'prod';
 
 export interface PublicRuntimeConfig {
+  guestGeneration?: {enabled: boolean; sessionTtlMs: number; maxResumeChars: number};
   appEnv: RuntimeAppEnv;
   databaseProvider: 'sqlite' | 'supabase';
   authRequired: boolean;

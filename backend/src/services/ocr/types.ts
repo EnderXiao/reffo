@@ -20,6 +20,7 @@ export interface ParseDocumentInput {
   fileType: OcrFileType
   buffer: ArrayBuffer
   purpose: OcrPurpose
+  parseId?: string
   signal?: AbortSignal
 }
 

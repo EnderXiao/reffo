@@ -19,4 +19,4 @@ function createResumeHistoryRepository(): ResumeHistoryRepositoryContract {
   throw new Error(`Unsupported DATABASE_PROVIDER: ${String(env.DATABASE_PROVIDER)}`)
 }
 
-export const resumeHistoryRepository = createResumeHistoryRepository()
+export const resumeHistoryRepository: ResumeHistoryRepositoryContract = createResumeHistoryRepository()

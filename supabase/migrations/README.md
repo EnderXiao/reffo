@@ -64,3 +64,11 @@ SQLite在对应repository初始化时执行等价增量迁移；旧 `match_score
 `202611130008_completion_upgrade_cas.sql` 为既有 `commit_resume_history` RPC 增加可选的完整旧 `processResult` CAS 条件，不新增数据列，不批量改写历史记录。服务端对单条拥有者历史执行 v4 升级时携带此条件，防止覆盖没有改变文档 revision 或 updated_at 的并发后台复核。既有普通保存请求不携带该字段时继续沿用原 CAS 协议。
 
 云端启用 v4 历史升级前必须应用 008；本地 SQLite 已在升级事务中对旧 process_result 做等价校验。SQLite 实测和 Supabase REST/RPC mock 不代表远端 PostgreSQL 已执行迁移。回滚时保留 v4 读取、保存、导出能力和该 RPC 条件，不能把已经升级的文档降级覆盖。
+
+## 2026-12-14 统一生成与游客能力
+
+`202612140001_guest_generation.sql` 新增 `guest_generation_sessions`、`guest_generation_rate_limits`、`guest_generation_jobs` 与 `resume_generation_history_origins`，为 `resume_generation_jobs` 增加 `principal_kind`、`version`、`substage`、`result_revision`、`claimed_by` 可空/默认列，并提供发券、建任务、租约领取、重试、OCR 预留/完成/失败、owner 认领、历史 origin 原子提交和面试 sidecar 更新 RPC。新表均开启 RLS，`anon`、`authenticated` 无表权限，新增 RPC 仅授予 `service_role`。
+
+游客能力默认关闭：`GUEST_GENERATION_ENABLED=false`，启用前必须配置至少 32 字符的 `GUEST_GENERATION_TOKEN_SECRET`，并按 `.env.example` 评估 TTL、单主体和全局限额。开发期该文件曾占用 `202611250001`，与 nonprod 已登记的 `202611250001_resume_interview_tasks` 冲突，现改为 `202612140001` 前向版本；部署前需确认目标环境的 `schema_migrations` 未登记同名版本。
+
+本轮仅完成 SQL、SQLite 等价迁移、REST/RPC mock 与 migration 契约测试，未在真实 PostgreSQL 执行，也未运行真实模型或浏览器/RN 真机端到端。与其它进行中的 generation 相关迁移同批发布时，需按版本顺序在 nonprod 验证列、RPC 权限和历史提交冲突。回滚时先关闭游客开关并下线游客入口，保留新增表、可空列和 `service_role` RPC，确认没有在途游客任务后再设计清理。

@@ -1,10 +1,12 @@
 import * as requestTransport from '@/utils/httpTransport';
 import {RequestError} from '@/utils/httpTransport';
 import {createTraceId} from '@/utils/trace-id';
-import type {RequestConfig, Response} from '@/utils/httpTransport';
+import type {RequestConfig as TransportRequestConfig, Response} from '@/utils/httpTransport';
 import {retry, type RetryOptions} from '@/utils/retry';
 import {redactSensitiveData} from '@/utils/redact';
 import {getClientErrorMessage} from '@/utils/client-error';
+
+type RequestConfig = TransportRequestConfig & {omitAuthToken?: boolean};
 
 /**
  * API 响应格式
@@ -105,6 +107,7 @@ export class ApiClient {
 
   /** 认证 token */
   private authToken: string | null = null;
+  private authEpoch = 0;
 
   /**
    * 创建 API 客户端实例
@@ -134,18 +137,20 @@ export class ApiClient {
     this.adapter.setDefaultTimeout(this.timeout);
   }
 
-  private buildRequestConfig(config: RequestConfig): RequestConfig {
+  private buildRequestConfig(config: RequestConfig): TransportRequestConfig {
+    const {omitAuthToken, ...transportConfig} = config
     const url = config.url.startsWith('http') ? config.url : `${this.baseURL}${config.url}`
-    return {
-      ...config,
-      url,
-      header: {
-        'Content-Type': 'application/json',
-        'X-Request-Id': createTraceId(),
-        ...config.header,
-        ...(this.authToken ? {Authorization: `Bearer ${this.authToken}`} : {}),
-      },
+    const header: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Request-Id': createTraceId(),
+      ...config.header,
     }
+    if (omitAuthToken) {
+      Object.keys(header).forEach(key => { if (key.toLowerCase() === 'authorization') delete header[key] })
+    } else if (this.authToken) {
+      header.Authorization = `Bearer ${this.authToken}`
+    }
+    return {...transportConfig, url, header}
   }
 
   private async send<T>(config: RequestConfig, unwrap = true): Promise<T | Response<T>> {
@@ -217,6 +222,7 @@ export class ApiClient {
    * ```
    */
   setAuthToken(token: string | null): void {
+    if (this.authToken !== token) this.authEpoch += 1;
     this.authToken = token;
   }
 
@@ -241,14 +247,14 @@ export class ApiClient {
    * @param requestFn 请求函数
    * @returns Promise<T> 请求结果
    */
-  private async executeWithRetry<T>(requestFn: () => Promise<T>): Promise<T> {
-    // 如果禁用重试，直接执行
-    if (this.retryConfig === false) {
+  private async executeWithRetry<T>(requestFn: () => Promise<T>, omitAuthToken = false): Promise<T> {
+    const authEpoch = this.authEpoch;
+    const sendForPrincipal = () => {
+      if (!omitAuthToken && authEpoch !== this.authEpoch) throw new RequestError('登录会话已切换，请重试', 'SESSION_CHANGED');
       return requestFn();
-    }
-
-    // 使用重试机制执行
-    return retry(requestFn, this.retryConfig);
+    };
+    if (this.retryConfig === false) return sendForPrincipal();
+    return retry(sendForPrincipal, this.retryConfig);
   }
 
   /**
@@ -268,7 +274,7 @@ export class ApiClient {
     url: string,
     config?: Omit<RequestConfig, 'url' | 'method'>,
   ): Promise<T> {
-    return this.executeWithRetry(() => this.send<T>({...config, url, method: 'GET'} as RequestConfig) as Promise<T>);
+    return this.executeWithRetry(() => this.send<T>({...config, url, method: 'GET'} as RequestConfig) as Promise<T>, config?.omitAuthToken);
   }
 
   /**
@@ -290,9 +296,9 @@ export class ApiClient {
   async post<T = unknown>(
     url: string,
     data?: unknown,
-    config?: Omit<RequestConfig, 'url' | 'method' | 'data'>,
+    config?: Omit<RequestConfig, 'url' | 'method' | 'data'> & {omitAuthToken?: boolean},
   ): Promise<T> {
-    return this.executeWithRetry(() => this.send<T>({...config, url, method: 'POST', data} as RequestConfig) as Promise<T>);
+    return this.executeWithRetry(() => this.send<T>({...config, url, method: 'POST', data} as RequestConfig) as Promise<T>, config?.omitAuthToken);
   }
 
   /**
@@ -316,7 +322,7 @@ export class ApiClient {
     data?: unknown,
     config?: Omit<RequestConfig, 'url' | 'method' | 'data'>,
   ): Promise<T> {
-    return this.executeWithRetry(() => this.send<T>({...config, url, method: 'PUT', data} as RequestConfig) as Promise<T>);
+    return this.executeWithRetry(() => this.send<T>({...config, url, method: 'PUT', data} as RequestConfig) as Promise<T>, config?.omitAuthToken);
   }
 
   /**
@@ -336,7 +342,7 @@ export class ApiClient {
     url: string,
     config?: Omit<RequestConfig, 'url' | 'method'>,
   ): Promise<T> {
-    return this.executeWithRetry(() => this.send<T>({...config, url, method: 'DELETE'} as RequestConfig) as Promise<T>);
+    return this.executeWithRetry(() => this.send<T>({...config, url, method: 'DELETE'} as RequestConfig) as Promise<T>, config?.omitAuthToken);
   }
 
   /**

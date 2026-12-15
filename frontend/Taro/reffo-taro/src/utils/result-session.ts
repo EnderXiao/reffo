@@ -19,6 +19,8 @@ export interface LatestResultSession {
   context: LatestResultSessionContext
   progress?: LatestResultSessionProgress
   sessionSequence?: number
+  generationJobId?: string
+  generationPrincipal?: 'guest' | 'user'
   originHistoryId?: string
   pendingHistoryCommit?: {snapshotKey: string; history: ResumeHistory}
   baseHistorySnapshot?: {

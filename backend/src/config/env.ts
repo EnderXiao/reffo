@@ -113,6 +113,17 @@ export const env = {
   DATABASE_PROVIDER: parseDatabaseProvider(process.env.DATABASE_PROVIDER),
   AUTH_REQUIRED: parseBoolean(process.env.AUTH_REQUIRED, parseAppEnv(process.env.APP_ENV) === 'prod'),
   DEV_USER_ID: process.env.DEV_USER_ID || '00000000-0000-4000-8000-000000000001',
+  // Guest generation is opt-in in every environment.
+  GUEST_GENERATION_ENABLED: parseBoolean(process.env.GUEST_GENERATION_ENABLED, false),
+  GUEST_GENERATION_ISSUE_POLICY: parseBoolean(process.env.GUEST_GENERATION_ISSUE_POLICY, false),
+  GUEST_GENERATION_TOKEN_SECRET: process.env.GUEST_GENERATION_TOKEN_SECRET || (parseAppEnv(process.env.APP_ENV) === 'local' ? 'local-only-guest-generation-token-secret' : ''),
+  GUEST_GENERATION_SESSION_TTL_MS: parsePositiveInteger(process.env.GUEST_GENERATION_SESSION_TTL_MS, 60 * 60 * 1000),
+  GUEST_GENERATION_GLOBAL_HOURLY_CAP: parsePositiveInteger(process.env.GUEST_GENERATION_GLOBAL_HOURLY_CAP, 200),
+  GUEST_GENERATION_GLOBAL_DAILY_CAP: parsePositiveInteger(process.env.GUEST_GENERATION_GLOBAL_DAILY_CAP, 1000),
+  GUEST_GENERATION_RISK_HOURLY_CAP: parsePositiveInteger(process.env.GUEST_GENERATION_RISK_HOURLY_CAP, 5),
+  GUEST_GENERATION_RISK_DAILY_CAP: parsePositiveInteger(process.env.GUEST_GENERATION_RISK_DAILY_CAP, 20),
+  GUEST_GENERATION_MAX_RESUME_CHARS: parsePositiveInteger(process.env.GUEST_GENERATION_MAX_RESUME_CHARS, 20000),
+  GUEST_GENERATION_JOB_RETENTION_MS: parsePositiveInteger(process.env.GUEST_GENERATION_JOB_RETENTION_MS, 60 * 60 * 1000),
 
   // 后台始终认证；名单仅用于引导首位 owner，数据库中的禁用/降权优先。
   DASHBOARD_OWNER_USER_IDS: parseUserIdList(process.env.DASHBOARD_OWNER_USER_IDS),

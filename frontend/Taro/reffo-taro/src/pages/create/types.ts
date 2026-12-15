@@ -57,6 +57,8 @@ export interface JobDescriptionStepState {
   attachmentErrorMessage: string | null
 }
 
+export type CreateGenerationSubstage = 'resume_analysis' | 'job_analysis' | 'matching' | 'generation' | 'interview' | 'saving'
+
 export interface CreateGenerationState {
   resumeTitle: string
   companyName: string
@@ -65,7 +67,7 @@ export interface CreateGenerationState {
   monogram: string
   cardSeed?: string
   detailItems: string[]
-  phase: 'analyzing' | 'matching' | 'generating'
+  phase: CreateGenerationSubstage
 }
 
 export interface CreateTitleSegment {

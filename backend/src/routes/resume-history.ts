@@ -242,7 +242,8 @@ export const resumeHistoryRoutes = new Elysia({ prefix: '/api/v1/resume-history'
         const existing = body.id ? await resumeHistoryRepository.findById(userContext, body.id) : null
         const bundle = !existing && document && document.schemaVersion !== 'resume-completion-v1'
           ? await loadCompletionBaselineBundle(userContext.userId, body.process_result) : undefined
-        const result = await resumeHistoryRepository.save(userContext, {...body, completion_baseline: bundle?.document, action_baseline: bundle?.actionBaseline})
+        const {generation_origin: _ignoredOrigin, generation_create_only: _ignoredCreateOnly, server_generated: _ignoredServerGenerated, ...publicInput} = body as typeof body & {generation_origin?: unknown; generation_create_only?: unknown; server_generated?: unknown}
+        const result = await resumeHistoryRepository.save(userContext, {...publicInput, server_generated:false, completion_baseline: bundle?.document, action_baseline: bundle?.actionBaseline})
 
         const response: ApiResponse<ResumeHistoryRecord> = {
           success: true,

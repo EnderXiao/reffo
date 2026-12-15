@@ -2,12 +2,13 @@ import type { RequestUserContext } from '@/auth/request-context'
 import {env} from '@/config/env'
 import { getDatabase, resetDatabaseConnection } from '@/repositories/database'
 import type { ResumeHistoryRepositoryContract } from '@/repositories/interfaces'
-import type { ResumeHistoryRecord, SaveResumeHistoryInput, UpdateResumeHistoryInput } from '@/types'
+import type { ResumeHistoryRecord, ResultSessionProgressRecord, SaveResumeHistoryInput, UpdateResumeHistoryInput } from '@/types'
 import {assertResumeCompletionSnapshot, prepareResumeHistorySnapshot, ResumeCompletionSnapshotError, withoutPendingCompletionEdits} from '@/services/resume-completion-snapshot'
 
 import {assertExpectedHistory, historyCommitAck, historyCommitDigest, ResumeHistoryCommitError} from '@/services/resume-history-commit'
 import {ensureResumeStageCacheTables} from '@/repositories/resume-stage-cache-repository'
 import {canonicalizeSourceDocument} from '@/v5/canonical-source'
+import {createCanonicalDigest} from '@/harness/run-context'
 import {enqueueResumeReviewTasks, ensureResumeReviewTables} from '@/services/resume-review-service'
 
 const HISTORY_ID_PREFIX = 'JD'
@@ -68,6 +69,12 @@ function ensureDatabase() {
     database.exec(`ALTER TABLE resume_histories ADD COLUMN user_id TEXT NOT NULL DEFAULT '${defaultUserId}'`)
   }
   database.exec('CREATE INDEX IF NOT EXISTS idx_resume_histories_user_id ON resume_histories(user_id)')
+  database.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_resume_histories_owner_id ON resume_histories(user_id,id)')
+  database.exec(`CREATE TABLE IF NOT EXISTS resume_generation_history_origins (
+    owner_id TEXT NOT NULL, job_id TEXT NOT NULL, history_id TEXT NOT NULL, input_digest TEXT NOT NULL CHECK(length(input_digest)=64),
+    created_at TEXT NOT NULL, PRIMARY KEY(owner_id,job_id), UNIQUE(owner_id,history_id),
+    FOREIGN KEY(owner_id,history_id) REFERENCES resume_histories(user_id,id) ON DELETE CASCADE
+  )`)
 
   ensureResumeReviewTables(database)
   ensureResumeStageCacheTables()
@@ -199,9 +206,49 @@ export class SqliteResumeHistoryRepository implements ResumeHistoryRepositoryCon
     return rows.map(row => row.id)
   }
 
+  findGenerated(context:RequestUserContext,jobId:string,inputDigest:string):ResumeHistoryRecord|null {
+    if(!context.useServiceRole||!jobId||!/^[a-f0-9]{64}$/.test(inputDigest))throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','生成历史来源无效')
+    const db=ensureDatabase()
+    const origin=db.query('SELECT history_id,input_digest FROM resume_generation_history_origins WHERE owner_id=? AND job_id=?').get(context.userId,jobId) as {history_id:string;input_digest:string}|null
+    if(!origin){if(this.findById(context,'JD-'+jobId))throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','历史编号已被其他内容占用');return null}
+    if(origin.input_digest!==inputDigest||origin.history_id!=='JD-'+jobId)throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','历史编号已被其他内容占用')
+    const current=this.findById(context,origin.history_id)
+    if(!current)throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','生成历史记录已删除')
+    return current
+  }
+
+  saveGenerated(context:RequestUserContext,jobId:string,inputDigest:string,input:SaveResumeHistoryInput):ResumeHistoryRecord {
+    if(!context.useServiceRole||input.id!=='JD-'+jobId||input.server_generated!==true||input.generation_origin?.jobId!==jobId||input.generation_origin.inputDigest!==inputDigest||!/^[a-f0-9]{64}$/.test(inputDigest))throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','生成历史来源无效')
+    return this.executeWithRecovery(()=>{
+      const db=ensureDatabase()
+      return db.transaction(()=>{
+        const origin=db.query('SELECT history_id,input_digest FROM resume_generation_history_origins WHERE owner_id=? AND job_id=?').get(context.userId,jobId) as {history_id:string;input_digest:string}|null
+        if(origin){
+          if(origin.history_id!==input.id||origin.input_digest!==inputDigest)throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','生成任务历史来源冲突')
+          const current=this.findById(context,origin.history_id);if(!current)throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','生成历史记录已删除');return current
+        }
+        const occupied=db.query('SELECT 1 FROM resume_histories WHERE id=?').get(input.id!)
+        if(occupied)throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','历史编号已被其他内容占用')
+        const id=input.id!,now=new Date().toISOString(),sourceDigest=canonicalizeSourceDocument(input.resume_content,'stage-source').canonicalDocument.sha256
+        const clean={...input,generation_origin:undefined,commit_id:undefined}
+        const rowInput=prepareResumeHistorySnapshot(clean,null)
+        db.query('INSERT INTO resume_histories(id,user_id,position,company,name,created_at,updated_at,quality_score,match_score,tags_json,resume_content,jd_content,optimized_content,optimization_suggestions_json,changes_summary_json,process_result_json,result_context_json,progress_json,card_color,card_pattern) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+          id,context.userId,rowInput.position,rowInput.company,rowInput.name,rowInput.created_at,now,rowInput.quality_score,rowInput.match_score,JSON.stringify(rowInput.tags),rowInput.resume_content,rowInput.jd_content,rowInput.optimized_content,stringifyOptional(rowInput.optimization_suggestions),stringifyOptional(rowInput.changes_summary),stringifyOptional(withoutPendingCompletionEdits(rowInput.process_result)),stringifyOptional(rowInput.result_context),stringifyOptional(rowInput.progress),rowInput.card_color??null,rowInput.card_pattern??null)
+        const saved=mapRowToRecord(db.query('SELECT * FROM resume_histories WHERE user_id=? AND id=?').get(context.userId,id) as Record<string,unknown>|null)
+        if(!saved)throw new Error('生成历史插入失败')
+        db.query('INSERT INTO resume_generation_history_origins(owner_id,job_id,history_id,input_digest,created_at) VALUES(?,?,?,?,?)').run(context.userId,jobId,id,inputDigest,now)
+        enqueueResumeReviewTasks(db,context.userId,saved)
+        db.query('INSERT OR IGNORE INTO resume_stage_refs(owner_id,history_id,source_digest) VALUES(?,?,?)').run(context.userId,id,sourceDigest)
+        db.query('INSERT INTO resume_history_commits(owner_id,commit_id,request_digest,history_id,acknowledgement_json,created_at) VALUES(?,?,?,?,?,?)').run(context.userId,'generation-origin-'+jobId,createCanonicalDigest({jobId,inputDigest}),id,JSON.stringify(saved),now)
+        return saved
+      }).immediate()
+    })
+  }
+
   save(context: RequestUserContext, input: SaveResumeHistoryInput, requestDigestOverride?: string): ResumeHistoryRecord {
     const requestedId = input.id?.trim()
     const requestDigest = requestDigestOverride ?? historyCommitDigest(input)
+    if(input.generation_origin&&(!context.useServiceRole||!input.server_generated||requestedId!==`JD-${input.generation_origin.jobId}`||!/^[a-f0-9]{64}$/.test(input.generation_origin.inputDigest)))throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','生成历史来源无效')
     if (requestedId) {
       const db = ensureDatabase()
       const confirmed = input.commit_id && db.query('SELECT 1 FROM resume_history_commits WHERE owner_id = ? AND commit_id = ?').get(context.userId,input.commit_id)
@@ -307,6 +354,11 @@ export class SqliteResumeHistoryRepository implements ResumeHistoryRepositoryCon
       db.query('INSERT OR IGNORE INTO resume_stage_refs (owner_id,history_id,source_digest) VALUES (?,?,?)').run(context.userId,saved.id,sourceDigest)
       if (input.commit_id) db.query('INSERT INTO resume_history_commits (owner_id,commit_id,request_digest,history_id,acknowledgement_json,created_at) VALUES (?,?,?,?,?,?)').run(
         context.userId, input.commit_id, requestDigest, saved.id, JSON.stringify(acknowledgement), now)
+      if(input.generation_origin){
+        const origin=db.query('SELECT history_id,input_digest FROM resume_generation_history_origins WHERE owner_id=? AND job_id=?').get(context.userId,input.generation_origin.jobId) as {history_id:string;input_digest:string}|null
+        if(origin&&(origin.history_id!==id||origin.input_digest!==input.generation_origin.inputDigest))throw new ResumeHistoryCommitError('RESUME_GENERATION_ORIGIN_CONFLICT','生成任务历史来源冲突')
+        if(!origin)db.query('INSERT INTO resume_generation_history_origins(owner_id,job_id,history_id,input_digest,created_at) VALUES(?,?,?,?,?)').run(context.userId,input.generation_origin.jobId,id,input.generation_origin.inputDigest,now)
+      }
       return acknowledgement
       }).immediate()
     })
@@ -338,6 +390,22 @@ export class SqliteResumeHistoryRepository implements ResumeHistoryRepositoryCon
 
       return mapRowToRecord(row)
     })
+  }
+
+  updateGenerationMetadata(context:RequestUserContext,previous:ResumeHistoryRecord,processMetadata:unknown,progress:ResultSessionProgressRecord):ResumeHistoryRecord|null{
+    const db=ensureDatabase()
+    return this.executeWithRecovery(()=>db.transaction(()=>{
+      const current=this.findById(context,previous.id)
+      if(!current||current.updated_at!==previous.updated_at||JSON.stringify(current.process_result)!==JSON.stringify(previous.process_result))return null
+      const existing=current.process_result&&typeof current.process_result==='object'&&!Array.isArray(current.process_result)?current.process_result as Record<string,unknown>:{}
+      const incoming=processMetadata&&typeof processMetadata==='object'&&!Array.isArray(processMetadata)?processMetadata as Record<string,unknown>:{}
+      // Existing process results win: the user's current completion document, interview edits and sidecars are never replaced.
+      const merged={...incoming,...existing}
+      const oldJson=current.process_result?JSON.stringify(current.process_result):null
+      const updated=db.query('UPDATE resume_histories SET process_result_json=?,progress_json=?,updated_at=? WHERE user_id=? AND id=? AND updated_at=? AND process_result_json IS ? RETURNING *')
+        .get(JSON.stringify(merged),JSON.stringify(progress),new Date().toISOString(),context.userId,previous.id,previous.updated_at,oldJson) as Record<string,unknown>|null
+      return mapRowToRecord(updated)
+    }).immediate())
   }
 
   update(context: RequestUserContext, id: string, updates: UpdateResumeHistoryInput): ResumeHistoryRecord | null {

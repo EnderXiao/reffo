@@ -9,7 +9,8 @@ import { recoveryAdviceForErrorCode } from '@/harness/recovery-advice'
 import { HarnessRunRepository } from '@/repositories/harness-run-repository'
 import { getHarnessDatabaseHealth } from '@/repositories/database'
 import { normalizeMarkdownText } from '@/services/text-normalizer'
-import { isLandingPresetJobId, resolveLandingPresetJob } from '@/config/landing-presets'
+import { resolveLandingPresetJob } from '@/config/landing-presets'
+
 import { ResumeOptimizationWorkflow } from '@/workflows/resume-optimization-workflow'
 import { V5CheckpointError } from '@/repositories/v5-checkpoint-repository'
 import { getV5AnalysisCacheHealth } from '@/repositories/v5-analysis-cache-repository'
@@ -22,6 +23,7 @@ import {resumeHistoryRepository} from '@/repositories/resume-history-repository'
 import {historyDocumentRef, ResumeHistoryCommitError} from '@/services/resume-history-commit'
 import {saveCompletionBaseline} from '@/services/resume-completion-baseline'
 import {persistInputParseTrace} from '@/services/generation-input-trace'
+
 
 const parseReferences = {resume_parse_id: t.Optional(t.String({format: 'uuid'})), jd_parse_id: t.Optional(t.String({format: 'uuid'}))}
 async function traceSingleInput(body: {resume_parse_id?: string; jd_parse_id?: string}, stage: string, runId: unknown) {
@@ -104,6 +106,10 @@ function singleStepFailure(error: unknown, code: string, message: string) {
     response: {success: false, error: buildErrorPayload(code, message, error)} satisfies ApiResponse<never>}
 }
 
+async function stepOwner(headers: Record<string,string|undefined>) {
+  return (await resolveRequestUser(headers)).userId
+}
+
 function singleStepSuccess<T>(result: {
   runId: string
   data: T
@@ -121,55 +127,18 @@ function singleStepSuccess<T>(result: {
   }}} satisfies ApiResponse<T>
 }
 
-async function stepOwner(headers: Record<string, string | undefined>, landing: boolean) {
-  return landing ? 'guest' : (await resolveRequestUser(headers)).userId
-}
-
 /**
  * MVP 路由
  * 提供完整的简历优化流程接口
  */
 export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
-  .onBeforeHandle(async ({ headers, path, body, set }) => {
-    if (path === '/api/v1/mvp/health') {
-      return
-    }
-
-    const requestBody = body && typeof body === 'object'
-      ? body as Record<string, unknown>
-      : null
-    const isGuestLandingRequest = (
-      path === '/api/v1/mvp/analyze'
-      && requestBody?.landing === true
-    ) || (
-      path === '/api/v1/mvp/match'
-      && requestBody?.landing === true
-      && isLandingPresetJobId(requestBody?.preset_jd_id)
-    ) || (
-      (path === '/api/v1/mvp/generate' || path === '/api/v1/mvp/interview')
-      && requestBody?.landing === true
-      && isLandingPresetJobId(requestBody?.preset_jd_id)
-    )
-
-    if (isGuestLandingRequest) {
-      return
-    }
-
-    try {
-      await resolveRequestUser(headers)
-    } catch (error) {
-      if (!(error instanceof RequestAuthError)) {
-        throw error
-      }
-
-      set.status = error.status
-      return {
-        success: false,
-        error: {
-          code: error.code,
-          message: error.message,
-        },
-      } satisfies ApiResponse<never>
+  .onBeforeHandle(async ({ headers, path, set }) => {
+    if (path === '/api/v1/mvp/health') return
+    try { await resolveRequestUser(headers) }
+    catch (error) {
+      if (!(error instanceof RequestAuthError)) throw error
+      set.status=error.status
+      return {success:false,error:{code:error.code,message:error.message}} satisfies ApiResponse<never>
     }
   })
   /**
@@ -422,13 +391,13 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
     async ({ body, headers, set }) => {
       const startedAt = Date.now()
       try {
-        const user = body.landing === true ? null : await resolveRequestUser(headers)
+        const user = await resolveRequestUser(headers)
         const result = await v5SingleStepAdapter.analyze(
           normalizeMarkdownText(body.resume_markdown),
-          user?.userId ?? 'guest',
-          user ? {onCacheMiss: async () => { await ensureResumeQuotaAvailable(user) }} : {},
+          user.userId,
+          {onCacheMiss: async () => { await ensureResumeQuotaAvailable(user) }},
         )
-        if (user && (result.cache.status === 'miss' || result.cache.status === 'disabled')) {
+        if (result.cache.status === 'miss' || result.cache.status === 'disabled') {
           await consumeResumeQuota(user)
         }
         await traceSingleInput(body, 'analysis', result.runId)
@@ -454,9 +423,6 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
           description: 'Markdown 格式的简历内容',
           minLength: 10,
         }),
-        landing: t.Optional(t.Boolean({
-          description: '是否为未登录 Landing 体验流程',
-        })),
       }),
       detail: {
         summary: '分析简历',
@@ -481,7 +447,7 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
           set.status = 400
           return {success: false, error: {code: 'INVALID_JD', message: '请提供有效的目标岗位描述'}}
         }
-        const owner = await stepOwner(headers, body.landing === true && isLandingPresetJobId(body.preset_jd_id))
+        const owner = await stepOwner(headers)
         const result = await v5SingleStepAdapter.match(body.structured_resume, jd, owner)
         await traceSingleInput(body, 'matching', result.runId)
         return singleStepSuccess(result, startedAt)
@@ -505,7 +471,6 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
         preset_jd_id: t.Optional(t.String({
           description: 'Landing 预设岗位 ID',
         })),
-        landing: t.Optional(t.Boolean({description: '是否为未登录 Landing 体验流程'})),
       }),
       detail: {
         summary: '匹配分析',
@@ -524,13 +489,11 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
     async ({ body, headers, set }) => {
       const startedAt = Date.now()
       try {
-        const owner = await stepOwner(headers, body.landing === true && isLandingPresetJobId(body.preset_jd_id))
+        const user = await resolveRequestUser(headers)
+        const owner = user.userId
         requireLinkedResumeCapability(headers)
         const result = await v5SingleStepAdapter.generate(body.structured_resume, body.matching, owner)
         const document = result.data.completion_document
-        if (owner === 'guest' && document && document.schemaVersion !== 'resume-completion-v1' && !result.data.completion_context) {
-          result.data.completion_context = await saveCompletionBaseline(owner, document, result.data.action_plan && result.data.resolved_action_plan ? {actionPlan: result.data.action_plan, resolvedPlan: result.data.resolved_action_plan, review: result.data.action_review,identityState:result.data.identity_state,deliveryState:result.data.delivery_state,matching:body.matching} : undefined)
-        }
         await traceSingleInput(body, 'optimized', result.runId)
         return singleStepSuccess(result, startedAt)
       } catch (error) {
@@ -549,7 +512,6 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
         matching: t.Any({
           description: '匹配分析结果，需包含 jd_structure',
         }),
-        landing: t.Optional(t.Boolean({description: '是否为未登录 Landing 体验流程'})),
         preset_jd_id: t.Optional(t.String({description: 'Landing 预设岗位 ID'})),
       }),
       detail: {
@@ -569,7 +531,7 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
     async ({ body, headers, set }) => {
       const startedAt = Date.now()
       try {
-        const owner = await stepOwner(headers, body.landing === true && isLandingPresetJobId(body.preset_jd_id))
+        const owner = await stepOwner(headers)
         const history = body.history_id ? await resumeHistoryRepository.findById({userId:owner,useServiceRole:true},body.history_id) : undefined
         if (body.history_id && !history) throw new ResumeHistoryCommitError('RESUME_VERSION_CONFLICT','简历历史已删除，请重新打开当前记录')
         if (history) {
@@ -600,7 +562,6 @@ export const mvpRoutes = new Elysia({ prefix: '/api/v1/mvp' })
           description: '优化后的 Markdown 简历',
           minLength: 10,
         }),
-        landing: t.Optional(t.Boolean({description: '是否为未登录 Landing 体验流程'})),
         preset_jd_id: t.Optional(t.String({description: 'Landing 预设岗位 ID'})),
       }),
       detail: {
