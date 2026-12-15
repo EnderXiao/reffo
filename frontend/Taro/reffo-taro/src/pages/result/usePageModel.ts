@@ -1269,7 +1269,9 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     let currentResult = resultRef.current
     if (!currentResult) return remoteHistoryIdRef.current
     if (!isPersistedGenerationHistoryId(remoteHistoryIdRef.current)) remoteHistoryIdRef.current = null
-    if (generationJobId && !isPersistedGenerationHistoryId(remoteHistoryIdRef.current)) {
+    // Landing 游客先本地保存，登录后由 syncPendingLandingData 同步；不能先走登录认领。
+    const localOnly = enteredFromLanding && !useAuthStore.getState().session
+    if (!localOnly && generationJobId && !isPersistedGenerationHistoryId(remoteHistoryIdRef.current)) {
       const claimedId = await claimGenerationHistory()
       if (!claimedId) return null
       currentResult = resultRef.current ?? currentResult
@@ -1368,7 +1370,6 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
         latestSessionRef.current = pendingSession
         await queueSessionSave(pendingSession)
       }
-      const localOnly = enteredFromLanding && !useAuthStore.getState().session && !localCompletionAccess
       const historyId = localOnly
         ? await savePendingLandingHistory({...history, id: remoteHistoryIdRef.current ?? history.id})
         : await persistCompletionHistory(history, remoteHistoryIdRef.current)

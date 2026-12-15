@@ -764,6 +764,27 @@ describe('Result usePageModel workspace generation state', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
+  test('Landing guest 有生成任务时保存跳过登录认领，转为本地待同步', async () => {
+    const session = {...createSession(), generationJobId: 'job-guest', generationPrincipal: 'guest' as const,
+      result: completionResult(), progress: {analysis: 'done', matching: 'done', optimized: 'done', interview: 'done'} as const}
+    mockJobId = 'job-guest'
+    jest.mocked(getLatestResultSession).mockResolvedValue(session)
+    jest.mocked(generationTasksApi.result).mockResolvedValue({
+      task: createGenerationTask({id: 'job-guest', resume_ready: true, version: 2, result_revision: 2,
+        progress: {analysis: 'done', matching: 'done', optimized: 'done', interview: 'done'}}),
+      history: null,
+    })
+    jest.mocked(savePendingLandingHistory).mockResolvedValue('landing-guest')
+    const {result} = renderHook(() => usePageModel({enteredFromLanding: true, initialSession: session}))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    await act(async () => { await expect(result.current.handleSave()).resolves.toBe('landing-guest') })
+
+    expect(generationTasksApi.claim).not.toHaveBeenCalled()
+    expect(savePendingLandingHistory).toHaveBeenCalledTimes(1)
+    expect(result.current.saved).toBe(true)
+  })
+
   test('v2 首次历史保存确认填写操作后，重复保存不会重复写入', async () => {
     const base = completionV2Fixture()
     const session = {...createSession(), result: completionResult(base), progress: {analysis: 'done', matching: 'done', optimized: 'done', interview: 'done'} as const}

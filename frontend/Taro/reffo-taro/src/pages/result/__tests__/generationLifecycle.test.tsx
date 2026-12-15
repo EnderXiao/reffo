@@ -6,6 +6,7 @@ import {useBackgroundGenerationStore} from '@/store/backgroundGenerationStore'
 import {useResumeWorkspaceStore} from '@/store/resumeWorkspaceStore'
 import {generationTasksApi, retainGenerationTaskSync, type GenerationTask} from '@/services/backgroundGeneration'
 import {clearGuestGenerationSession} from '@/services/guestGenerationSession'
+import {savePendingLandingHistory} from '@/utils/pending-landing-data'
 import {getLatestResultSession, saveLatestResultSession, type LatestResultSession} from '@/utils/result-session'
 import type {ProcessResult, ResumeHistory} from '@/types'
 import {usePageModel} from '../usePageModel'
@@ -43,6 +44,7 @@ jest.mock('@/services/runtime-config', () => ({
 }))
 jest.mock('@/services/resume', () => ({resumeApi: {matchResume: jest.fn(), generateOptimizedResume: jest.fn(), generateInterviewSuggestions: jest.fn()}}))
 jest.mock('@/utils/feedback', () => ({feedback: {message: jest.fn(), error: jest.fn(), success: jest.fn()}}))
+jest.mock('@/utils/pending-landing-data', () => ({savePendingLandingHistory: jest.fn(async (history: {id: string}) => history.id)}))
 
 const output: ProcessResult = {
   analysis: {quality_score: 80, strengths: [], weaknesses: [], suggestions: [], capability_summary: '',
@@ -197,6 +199,18 @@ test('guest login claims the authoritative history and confirms with user creden
   }), 'lifecycle:owner-a')
   expect(retainGenerationTaskSync).toHaveBeenLastCalledWith(expect.objectContaining({principal: 'user'}))
   expect(generationTasksApi.action).toHaveBeenCalledWith(mockJobId, 'confirm', 'user')
+  expect(mockNavigate).toHaveBeenCalledWith('/pages/complete/index')
+})
+
+test('未登录 Landing guest 完成时写入本地待同步，不要求登录认领', async () => {
+  const hook = renderHook(() => usePageModel({enteredFromLanding: true, initialSession: initial()}))
+  await waitFor(() => expect(generationTasksApi.result).toHaveBeenCalledWith(mockJobId, 'guest'))
+
+  await act(async () => {await hook.result.current.handleComplete()})
+
+  expect(generationTasksApi.claim).not.toHaveBeenCalled()
+  expect(jest.mocked(savePendingLandingHistory)).toHaveBeenCalledTimes(1)
+  expect(generationTasksApi.action).toHaveBeenCalledWith(mockJobId, 'confirm', 'guest')
   expect(mockNavigate).toHaveBeenCalledWith('/pages/complete/index')
 })
 
