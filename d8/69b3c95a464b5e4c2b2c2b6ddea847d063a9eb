@@ -1,0 +1,20 @@
+backend/src/repositories/resume-stage-cache-repository.ts
+  h_1edca6cb63ac1c 6,73
+backend/src/v5/single-step-adapter.ts
+  h_1edca6cb63ac1c 14,76,208
+backend/src/v5/stage-fingerprints.ts
+  h_1edca6cb63ac1c 46-50
+backend/src/v5/tests/matching-reuse-regressions.test.ts
+  h_1edca6cb63ac1c 29-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d869b3c95a464b5e4c2b2c2b6ddea847d063a9eb",
+  "prompts": {},
+  "humans": {
+    "h_1edca6cb63ac1c": {
+      "author": "xiaoganyun <xiaoganyun@xiaomi.com>"
+    }
+  }
+}
