@@ -1,0 +1,18 @@
+frontend/Taro/reffo-taro/src/pages/result/__tests__/generationLifecycle.test.tsx
+  h_1edca6cb63ac1c 9,47,205-216
+frontend/Taro/reffo-taro/src/pages/result/__tests__/usePageModel.test.tsx
+  h_1edca6cb63ac1c 767-787
+frontend/Taro/reffo-taro/src/pages/result/usePageModel.ts
+  h_1edca6cb63ac1c 1272-1274
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ddc45e1d149551154069ef32334423a785b80b2d",
+  "prompts": {},
+  "humans": {
+    "h_1edca6cb63ac1c": {
+      "author": "xiaoganyun <xiaoganyun@xiaomi.com>"
+    }
+  }
+}
