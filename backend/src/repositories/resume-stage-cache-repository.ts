@@ -3,7 +3,7 @@ import {env} from '@/config/env'
 import {createCanonicalDigest} from '@/harness/run-context'
 import {getDatabase} from './database'
 import {createSupabaseRestClient} from './supabase/client'
-import {resumeStageCacheKey,resumeStageFingerprint,type ResumeCachedStage} from '@/v5/stage-fingerprints'
+import {isGuestOwner,resumeStageCacheKey,resumeStageFingerprint,type ResumeCachedStage} from '@/v5/stage-fingerprints'
 import {V5WorkflowBlockedError} from '@/v5/errors'
 
 export interface StageCacheArtifact<T> {version: 'resume-stage-artifact-v1'; stage: ResumeCachedStage; fingerprint: string; digest: string; artifact: T}
@@ -70,7 +70,7 @@ export class ResumeStageCacheRepository {
     const started = Date.now(), requestMs = Math.min(requestedMs, this.timing.requestMs ?? requestedMs)
     const deadline = started + requestMs
     const remaining = () => Math.max(0, deadline - Date.now())
-    if (!input.owner || input.owner === 'guest') return {value: await input.compute({timeoutMs: remaining(),signal:AbortSignal.timeout(requestMs)}),cacheStatus: 'disabled' as const}
+    if (!input.owner || isGuestOwner(input.owner)) return {value: await input.compute({timeoutMs: remaining(),signal:AbortSignal.timeout(requestMs)}),cacheStatus: 'disabled' as const}
     const key = resumeStageCacheKey(input.stage,input.owner,input.dependency)
     const fingerprint = resumeStageFingerprint(input.stage)
     const readReady=async():Promise<T|null>=>{

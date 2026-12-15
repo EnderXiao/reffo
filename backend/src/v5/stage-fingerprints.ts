@@ -43,3 +43,8 @@ export function resumeStageFingerprint(
 export function resumeStageCacheKey(stage: ResumeCachedStage, owner: string, dependency: unknown) {
   return createCanonicalDigest({version: 'resume-stage-cache-v1',stage,owner,fingerprint: resumeStageFingerprint(stage),dependency})
 }
+
+/** Guest jobs persist as guest:<session>; caches keyed by auth.users UUID must treat both forms as guest. */
+export function isGuestOwner(owner: string | null | undefined): boolean {
+  return owner === 'guest' || Boolean(owner?.startsWith('guest:'))
+}

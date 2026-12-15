@@ -11,7 +11,7 @@ import {
 } from '@/repositories/v5-analysis-cache-repository'
 import { canonicalizeSourceDocument } from '@/v5/canonical-source'
 import {validateActionPlan,type ResumeActionPlan} from '@/shared/resume-actions'
-import {resumeStageFingerprint} from '@/v5/stage-fingerprints'
+import {isGuestOwner,resumeStageFingerprint} from '@/v5/stage-fingerprints'
 import {resumeStageCacheRepository, type ResumeStageCacheRepository} from '@/repositories/resume-stage-cache-repository'
 import {saveCompletionBaseline} from '@/services/resume-completion-baseline'
 import {resumeEvidenceBundleSchema,jobRequirementBundleSchema,canonicalMatchAnalysisSchema} from '@/v5/schemas'
@@ -73,7 +73,7 @@ export function clearOwnerResumeExtractionCache(owner: string) {ownerExtractionC
 const ownerExtractionCaches = new Map<string, ReturnType<typeof createTrustedResumeExtractionCache>>()
 const ownerExtractionCacheExpiry = new Map<string, number>()
 function ownerExtractionCache(owner: string) {
-  if (owner === 'guest') return createTrustedResumeExtractionCache({...extractionCacheFingerprints(),maxEntries: 1})
+  if (isGuestOwner(owner)) return createTrustedResumeExtractionCache({...extractionCacheFingerprints(),maxEntries: 1})
   if ((ownerExtractionCacheExpiry.get(owner)??0) <= Date.now()) ownerExtractionCaches.delete(owner)
   let cache = ownerExtractionCaches.get(owner)
   if (!cache) {
@@ -205,7 +205,7 @@ export class V5SingleStepAdapter {
       }
     }
 
-    const resolved = owner === 'guest'
+    const resolved = isGuestOwner(owner)
       ? {value: await compute(), cacheStatus: 'disabled' as const}
       : await this.analysisCache.resolve({
         cacheKey: analysisCacheKeyFor(source, owner),

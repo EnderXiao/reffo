@@ -26,6 +26,22 @@ function setup(stageCache: Pick<ResumeStageCacheRepository, 'resolve'> = new Res
   return {owner, storage, analysis, repository, fixture, statuses, adapter}
 }
 
+test('guest session owners bypass UUID-keyed stage cache', async () => {
+  const repository = new ResumeStageCacheRepository({pollMs: 1})
+  let computed = 0
+  const result = await repository.resolve({
+    owner: 'guest:' + randomUUID(),
+    stage: 'matching',
+    dependency: {jd: 'guest'},
+    sourceDigest: 'a'.repeat(64),
+    compute: async () => { computed += 1; return {state: 'matched' as const} },
+    validate: (value): value is {state: 'matched'} => Boolean(value && typeof value === 'object'
+      && (value as {state?: string}).state === 'matched'),
+  })
+  expect(result.cacheStatus).toBe('disabled')
+  expect(computed).toBe(1)
+})
+
 test('match-only executes P02/P03 with ordered callbacks and no writing stage', async () => {
   const {createWorkflow, versions} = createSingleStepFixture()
   const extraction = await createWorkflow().extractResume({resumeMarkdown: FIXTURE_RESUME})
