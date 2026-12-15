@@ -1,0 +1,16 @@
+frontend/Taro/reffo-taro/src/pages/result/PageView.h5.tsx
+  h_1edca6cb63ac1c 720,1219
+frontend/Taro/reffo-taro/src/pages/result/__tests__/PageView.test.tsx
+  h_1edca6cb63ac1c 125-140
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4449acd69d04e25e5bb124fd37973fade4ae1788",
+  "prompts": {},
+  "humans": {
+    "h_1edca6cb63ac1c": {
+      "author": "xiaoganyun <xiaoganyun@xiaomi.com>"
+    }
+  }
+}
