@@ -1581,9 +1581,17 @@ taro-image-core.reffo-create-job__upload-file-icon .taro-img,
   display: flex;
   align-items: center;
   gap: 8px;
+  height: 18px;
   color: #b7b3b3;
   font-size: 12px;
-  line-height: 16px;
+  line-height: 18px;
+  font-weight: 400;
+  transition:
+    color 320ms cubic-bezier(0.16, 1, 0.3, 1),
+    font-size 320ms cubic-bezier(0.16, 1, 0.3, 1),
+    font-weight 320ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 320ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: color, font-size, font-weight;
 }
 
 .reffo-create-generation__step-dot {
@@ -1591,10 +1599,17 @@ taro-image-core.reffo-create-job__upload-file-icon .taro-img,
   height: 6px;
   border-radius: 50%;
   background: #ddd9d9;
+  transform: scale(1);
+  transition:
+    background-color 320ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 360ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .reffo-create-generation__step--active {
   color: #ff6230;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .reffo-create-generation__step--active .reffo-create-generation__step-dot {
@@ -2659,5 +2674,10 @@ html.reffo-delete-vt-return::view-transition-new(reffo-delete-jd-card) {
 @media (prefers-reduced-motion: reduce) {
   .reffo-create-generation__title-reel-track[data-reel-count] {
     animation: none;
+  }
+
+  .reffo-create-generation__step,
+  .reffo-create-generation__step-dot {
+    transition: none;
   }
 }
