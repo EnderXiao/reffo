@@ -136,7 +136,7 @@ export function summarizeGenerationJob(job: GenerationJob): GenerationJobSummary
       job_analysis: jobAnalysis,
       matching: payload.matching ? 'done' : failedStage === 'matching' && substage === 'matching' ? 'failed' : substage === 'matching' ? 'generating' : 'pending',
       optimized: payload.optimized ? 'done' : failedStage === 'optimized' ? 'failed' : substage === 'generation' ? 'generating' : 'pending',
-      interview: payload.interview ? 'done' : payload.interviewFailure || failedStage === 'interview' ? 'failed' : substage === 'interview' ? 'generating' : 'pending',
+      interview: payload.interview ? 'done' : payload.interviewFailure || failedStage === 'interview' ? 'failed' : job.interview_status === 'done' ? 'done' : job.interview_status === 'running' ? 'generating' : substage === 'interview' ? 'generating' : 'pending',
     },
     company: payload.input.company || basic?.company || '目标公司',
     position: payload.input.position || basic?.title || '目标岗位',

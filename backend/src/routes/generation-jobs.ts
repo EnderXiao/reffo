@@ -9,6 +9,7 @@ import {requireLinkedResumeCapability} from '@/services/completion-capabilities'
 import {ensureResumeQuotaAvailable,ResumeQuotaError} from '@/services/resume-quota'
 import {normalizeMarkdownText} from '@/services/text-normalizer'
 import {readGuestAccess,issueSession,createGuestJob,GuestAccessError,GUEST_ACCESS_HEADER,type GuestAccess,type GuestIssuePolicy} from '@/services/guest-generation-access'
+import {projectManagedInterview} from '@/services/resume-interview-tasks'
 import {loadCompletionBaselineBundle,saveCompletionBaseline} from '@/services/resume-completion-baseline'
 import {generationJobWorker,generationJobProgress,jobHistory,generationJobInputDigest} from '@/services/generation-jobs'
 import {generationJobRetryChanges} from '@/services/generation-job-version'
@@ -44,7 +45,7 @@ async function resultSnapshot(job:GenerationJob):Promise<ResumeHistoryRecord|nul
     const stored=await resumeHistoryRepository.findById({userId:job.user_id,useServiceRole:true},job.history_id)
     if(stored){
       const process={...object(jobHistory(job).process_result),...object(stored.process_result)}
-      return publicResumeHistory({...stored,process_result:process,progress:generationJobProgress(job)})
+      return publicResumeHistory(projectManagedInterview({...stored,process_result:process,progress:generationJobProgress(job)}))
     }
     throw new GuestAccessError('RESUME_HISTORY_NOT_FOUND','生成记录已删除，请返回首页',404)
   }
