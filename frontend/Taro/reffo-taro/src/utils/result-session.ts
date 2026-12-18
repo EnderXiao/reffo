@@ -1,6 +1,7 @@
 import type {
   ProcessResult,
   ResumeHistory,
+  ResumeInterviewTask,
   OptimizedResume,
   ResultSessionContext,
   ResultSessionProgress,
@@ -22,6 +23,7 @@ export interface LatestResultSession {
   generationJobId?: string
   generationPrincipal?: 'guest' | 'user'
   originHistoryId?: string
+  interviewTask?: ResumeInterviewTask
   pendingHistoryCommit?: {snapshotKey: string; history: ResumeHistory}
   baseHistorySnapshot?: {
     optimizedContent: string

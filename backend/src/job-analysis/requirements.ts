@@ -16,6 +16,7 @@ const items = z.array(itemSchema).max(20)
 export const requirementAnalysisSchema = z.object({
   version: z.literal('job-requirement-analysis-v1'),
   portrait: itemSchema.nullable(),
+  portraitStatus: z.enum(['provided', 'recovered', 'insufficient_job', 'legacy_basis_missing']).optional(),
   tasks: items,
   outcomes: items,
   successConditions: items,
@@ -48,13 +49,16 @@ export function normalizeRequirementAnalysis(value: unknown, jdText: string): Re
     return [{ ...item, strength: cautious ? 'unspecified' : item.strength }]
   }
   const parsedPortrait = itemSchema.safeParse(input.portrait)
-  const portrait = parsedPortrait.success ? clean({ ...parsedPortrait.data, basis: 'inferred', strength: 'unspecified' })[0] ?? null : null
+  const portrait = parsedPortrait.success && parsedPortrait.data.basis !== 'unknown'
+    ? clean({ ...parsedPortrait.data, basis: 'inferred', strength: 'unspecified' })[0] ?? null : null
   const cleanItems = (value: unknown): RequirementAnalysisItem[] => Array.isArray(value) ? value.slice(0, 20).flatMap(value => {
     const parsed = itemSchema.safeParse(value)
     return parsed.success ? clean(parsed.data) : []
   }) : []
   return {
     version: 'job-requirement-analysis-v1', portrait,
+    ...(['provided', 'recovered', 'insufficient_job', 'legacy_basis_missing'].includes(String(input.portraitStatus))
+      ? {portraitStatus: input.portraitStatus as RequirementAnalysis['portraitStatus']} : {}),
     tasks: cleanItems(input.tasks), outcomes: cleanItems(input.outcomes), successConditions: cleanItems(input.successConditions),
     attributes: cleanItems(input.attributes), externalRequirements: cleanItems(input.externalRequirements), conflicts: cleanItems(input.conflicts),
     unknowns: Array.isArray(input.unknowns) ? input.unknowns.filter((item): item is string => typeof item === 'string' && !!item.trim() && item.length <= 300).slice(0, 20) : [],

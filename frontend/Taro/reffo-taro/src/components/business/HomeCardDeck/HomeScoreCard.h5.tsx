@@ -369,7 +369,7 @@ export default function HomeScoreCard({
           </View>
         ) : null}
         <View className='reffo-home-card__score-result'>
-          <Text className={classNames('reffo-home-card__grade-letter', {'reffo-home-card__grade-letter--pending': scoreGrade === '待评估'})}>{scoreGrade}</Text>
+          <Text className={classNames('reffo-home-card__grade-letter', {'reffo-home-card__grade-letter--pending': scoreGrade === '暂无评级'})}>{scoreGrade}</Text>
           <Text className='reffo-home-card__grade-meta'>岗位匹配度</Text>
         </View>
       </View>

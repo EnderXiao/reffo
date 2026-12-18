@@ -1,7 +1,7 @@
 import {expect, test} from 'bun:test'
 import {GenerationJobWorker} from '@/services/generation-jobs'
 import type {GenerationJob} from '@/types/generation-job'
-import type {ResumeHistoryRecord, SaveResumeHistoryInput} from '@/types'
+import type {SaveResumeHistoryInput} from '@/types'
 
 function createJob(): GenerationJob {
   return {
@@ -60,13 +60,7 @@ const optimized = {
   improvement_score: 4,
 }
 
-const interview = {
-  questions: ['请介绍一次架构优化'],
-  story_recommendations: [],
-  follow_up_questions: [],
-}
-
-test('worker persists initial resume once then CAS merges interview metadata', async () => {
+test('后台任务逐阶段保存同一份简历，交付时无需等待面试建议', async () => {
   let job = createJob()
   const historyInputs: SaveResumeHistoryInput[] = []
   const repository = {
@@ -78,6 +72,11 @@ test('worker persists initial resume once then CAS merges interview metadata', a
       job = {...job, ...changes}
       return job
     },
+    commit: async (_job: GenerationJob, next: Partial<GenerationJob>, input?: SaveResumeHistoryInput) => {
+      if (input) historyInputs.push(input)
+      job = {...job, ...next}
+      return job
+    },
     renew: async () => job,
     quota: async () => undefined,
     claim: async () => null,
@@ -85,29 +84,12 @@ test('worker persists initial resume once then CAS merges interview metadata', a
     get: async () => job,
     list: async () => [job],
   }
-  let savedRecord:ResumeHistoryRecord|null=null
-  const histories = {
-    saveGenerated: async (_context: unknown, _jobId: string, _inputDigest: string, input: SaveResumeHistoryInput) => {
-      historyInputs.push(input)
-      savedRecord={...input,id:input.id??`JD-${job.id}`,optimized_content:input.optimized_content} as unknown as ResumeHistoryRecord
-      return savedRecord
-    },
-    updateGenerationMetadata: async (_context: unknown, previous: ResumeHistoryRecord, metadata: unknown, progress: ResumeHistoryRecord['progress']) => {
-      historyInputs.push({id:previous.id,process_result:metadata,progress} as unknown as SaveResumeHistoryInput)
-      savedRecord={...previous,process_result:metadata,progress} as ResumeHistoryRecord
-      return savedRecord
-    },
-    list: async () => [],
-    findById: async () => savedRecord,
-    findGenerated: async () => savedRecord,
-    delete: async () => true,
-    clear: async () => 0,
-  }
+  const histories = {findById: async () => null}
   const adapter = {
     analyze: async () => ({data: analysis, cache: {status: 'miss'}}),
     match: async () => ({data: matching}),
     generate: async () => ({data: optimized}),
-    interview: async () => ({data: interview}),
+    interview: async () => { throw new Error('生成简历时不应调用面试阶段') },
   }
   const worker = new GenerationJobWorker(
     repository as never,
@@ -117,11 +99,23 @@ test('worker persists initial resume once then CAS merges interview metadata', a
 
   await worker.execute(createJob())
 
-  expect(historyInputs).toHaveLength(2)
+  expect(historyInputs).toHaveLength(3)
   expect(historyInputs[0].id).toBe(`JD-${job.id}`)
-  expect(historyInputs[0].process_result).toMatchObject({analysis,optimized})
-  expect((historyInputs[0].process_result as {matching?:{match_score?:number}}).matching?.match_score).toBe(matching.match_score)
+  expect(historyInputs[0].process_result).toMatchObject({analysis})
+  expect(historyInputs[0].process_result).not.toHaveProperty('matching')
   expect(historyInputs[0].progress).toEqual({
+    analysis: 'done',
+    matching: 'generating',
+    optimized: 'pending',
+    interview: 'pending',
+  })
+  expect(historyInputs[1].progress).toEqual({
+    analysis: 'done',
+    matching: 'done',
+    optimized: 'generating',
+    interview: 'pending',
+  })
+  expect(historyInputs[2].progress).toEqual({
     analysis: 'done',
     matching: 'done',
     optimized: 'done',
@@ -131,9 +125,10 @@ test('worker persists initial resume once then CAS merges interview metadata', a
     analysis?: typeof analysis
     matching?: {match_score?: number}
     optimized?: typeof optimized
-    interview?: typeof interview
   }
-  expect(finalResult).toMatchObject({analysis, optimized, interview})
+  expect(finalResult).toMatchObject({analysis, optimized})
+  expect(finalResult).not.toHaveProperty('interview')
+  expect(historyInputs.every(input => input.id === job.history_id)).toBe(true)
   expect(finalResult.matching?.match_score).toBe(matching.match_score)
   expect(job.status).toBe('completed')
   expect(job.history_id).toBe(`JD-${job.id}`)

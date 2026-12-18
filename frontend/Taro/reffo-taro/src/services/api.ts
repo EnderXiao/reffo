@@ -6,7 +6,7 @@ import {retry, type RetryOptions} from '@/utils/retry';
 import {redactSensitiveData} from '@/utils/redact';
 import {getClientErrorMessage} from '@/utils/client-error';
 
-type RequestConfig = TransportRequestConfig & {omitAuthToken?: boolean};
+type RequestConfig = TransportRequestConfig & {omitAuthToken?: boolean; retry?: RetryOptions | false};
 
 /**
  * API 响应格式
@@ -200,9 +200,7 @@ export class ApiClient {
       if (this.enableLog && requestError instanceof RequestError) {
         console.error('[API Error]', {
           code: requestError.code,
-          message: requestError.message,
           statusCode: requestError.statusCode,
-          details: requestError.response,
           traceId: requestConfig.header?.['X-Request-Id'],
           timestamp: new Date().toISOString(),
         })
@@ -247,14 +245,15 @@ export class ApiClient {
    * @param requestFn 请求函数
    * @returns Promise<T> 请求结果
    */
-  private async executeWithRetry<T>(requestFn: () => Promise<T>, omitAuthToken = false): Promise<T> {
+  private async executeWithRetry<T>(requestFn: () => Promise<T>, omitAuthToken = false, requestRetry?: RetryOptions | false): Promise<T> {
     const authEpoch = this.authEpoch;
     const sendForPrincipal = () => {
       if (!omitAuthToken && authEpoch !== this.authEpoch) throw new RequestError('登录会话已切换，请重试', 'SESSION_CHANGED');
       return requestFn();
     };
-    if (this.retryConfig === false) return sendForPrincipal();
-    return retry(sendForPrincipal, this.retryConfig);
+    const effectiveRetry = requestRetry === undefined ? this.retryConfig : requestRetry;
+    if (effectiveRetry === false) return sendForPrincipal();
+    return retry(sendForPrincipal, effectiveRetry);
   }
 
   /**
@@ -298,7 +297,7 @@ export class ApiClient {
     data?: unknown,
     config?: Omit<RequestConfig, 'url' | 'method' | 'data'> & {omitAuthToken?: boolean},
   ): Promise<T> {
-    return this.executeWithRetry(() => this.send<T>({...config, url, method: 'POST', data} as RequestConfig) as Promise<T>, config?.omitAuthToken);
+    return this.executeWithRetry(() => this.send<T>({...config, url, method: 'POST', data} as RequestConfig) as Promise<T>, config?.omitAuthToken, config?.retry);
   }
 
   /**

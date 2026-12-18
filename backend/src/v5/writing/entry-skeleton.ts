@@ -24,11 +24,6 @@ export const gapDecisionSchema = z.discriminatedUnion('action', [
 ])
 export const gapDecisionsSchema = z.array(gapDecisionSchema)
 export type GapDecision = z.infer<typeof gapDecisionSchema>
-export const gapCandidateSchema = z.discriminatedUnion('kind', [
-  z.object({kind: z.literal('source'), text: z.string().trim().min(1).max(24), evidenceId: z.string().min(1)}).strict(),
-  z.object({kind: z.literal('design_deliverables')}).strict(),
-  z.object({kind: z.literal('implementation_stages')}).strict(),
-])
 export const metricGapSchema = z.object({
   evidenceId: z.string().min(1), object: z.string().trim().min(2).max(30),
   missing: z.enum(['value', 'unit', 'month']),
@@ -59,7 +54,6 @@ export const factSegmentSchema = z.object({kind: z.literal('fact'), text: z.stri
 const gapFields = {
   template: detailKindSchema, metric: metricGapSchema.nullish(),
   hint: z.string().trim().min(1).max(240).optional(),
-  candidates: z.array(gapCandidateSchema).max(3),
 }
 export const optionalGapSchema = z.object({kind: z.literal('optional_gap_clause'),
   detailId: z.string().min(1).optional(), ...gapFields}).strict()
@@ -212,7 +206,7 @@ export function inspectEntrySkeleton(input: {
   const hasSegments = input.paragraphs.some(paragraph => paragraph.segments)
   if (!hasSegments) return issues // Historical text-only replay has no cloze contract.
   if (!input.coverage || new Set(input.coverage.map(item => item.element)).size !== 5) {
-    report('WRITER_COVERAGE_INVALID', '五要素覆盖图必须完整且每项恰好一次。')
+    report('WRITER_COVERAGE_INVALID', '五要素覆盖图必须完整且每项恰好一次。', {subcode: 'COVERAGE_ELEMENTS_INVALID'})
     return issues
   }
   const ownIds = new Set(input.facts.map(fact => fact.evidenceId))
@@ -224,7 +218,7 @@ export function inspectEntrySkeleton(input: {
     if (new Set(item.evidenceIds).size !== item.evidenceIds.length || item.evidenceIds.some(id => !allowed.has(id))
       || (item.status === 'known' && !item.evidenceIds.length)
       || (item.status === 'not_applicable' && item.evidenceIds.length)) {
-      report('WRITER_COVERAGE_INVALID', '覆盖图引用必须来自本经历的有效事实，已知要素须有引用。')
+      report('WRITER_COVERAGE_INVALID', '覆盖图引用必须来自本经历的有效事实，已知要素须有引用。', {subcode: 'COVERAGE_REFERENCES_INVALID'})
     }
     if (input.business && input.hasProjectIdentity && item.element === 'project' && item.status !== 'known') {
       report('WRITER_KNOWN_ELEMENT_BLANKED', '标题已明确真实项目或任职对象，不得将其重新标成缺失。')
@@ -289,7 +283,7 @@ export function inspectEntrySkeleton(input: {
       }
       if (segment.template === 'design_deliverable'
         && !input.facts.some(fact => /设计|原型|交互|design|prototype/iu.test(fact.text))) {
-        report('WRITER_GAP_CANDIDATE_INVALID', '只有真实设计实践可提供设计产物类别参考。')
+        report('WRITER_DETAIL_INVALID', '设计产物空位必须有真实设计实践作为依据。')
       }
       if (segment.template === 'metric_detail') {
         const metric = segment.metric
@@ -309,7 +303,7 @@ export function inspectEntrySkeleton(input: {
         const markers = source.match(/\[(?:数值|单位|月份)缺失\]/gu) ?? []
         const numbers = known.match(/\d+(?:\.\d+)?/gu) ?? []
         const projection = input.paragraphs.map(item => item.text).join(' ')
-        if (!metric || !fact || !atom || segment.candidates.length || atom.status === 'excluded'
+        if (!metric || !fact || !atom || atom.status === 'excluded'
           || atom.riskFlags.some(flag => ['future_or_planned', 'conflicting', 'sensitive_pii', 'prompt_injection_like_text'].includes(flag))
           || !insertionSafe || (markers.length > 0 && (markers.length !== 1 || markers[0] !== METRIC_MARKERS[metric.missing]))
           || !source.includes(context) || !known.includes(metric.object) || !projection.includes(metric.object)
@@ -317,36 +311,10 @@ export function inspectEntrySkeleton(input: {
           || !/(?:(?:从|由)[\s\S]+(?:至|到)|基线[\s\S]+(?:结果|终值)|前后对比|提升至|下降至|提高至|降低至)/u.test(context)
           || numbers.length < (metric.missing === 'value' ? 1 : 2)
           || numbers.some(number => !projection.includes(number))) {
-          report('WRITER_GAP_CANDIDATE_INVALID', '指标留白必须锚定同经历已有对比记录中的唯一明确缺口，保留对象和其余已知数字，不推断比较或方向。')
+          report('WRITER_METRIC_GAP_INVALID', '指标留白必须锚定同经历已有对比记录中的唯一明确缺口，保留对象和其余已知数字，不推断比较或方向。')
         }
       } else if (segment.metric) {
-        report('WRITER_GAP_CANDIDATE_INVALID', '指标锚点只能用于单项指标留白。')
-      }
-      const candidates = new Set<string>()
-      for (const candidate of segment.candidates) {
-        if (candidate.kind === 'implementation_stages') {
-          if (segment.template !== 'implementation_stage' || segment.candidates.length !== 1) report('WRITER_GAP_CANDIDATE_INVALID', '阶段选项只用于未明确的实施阶段，由用户确认。')
-          continue
-        }
-        if (candidate.kind === 'design_deliverables') {
-          if (segment.template !== 'design_deliverable' || segment.candidates.length !== 1) {
-            report('WRITER_GAP_CANDIDATE_INVALID', '设计产物类别示例仅用于设计交付缺口，不能混作已知选项。')
-          }
-          continue
-        }
-        const fact = input.facts.find(item => item.evidenceId === candidate.evidenceId)
-        const atom = input.atoms.find(item => item.evidenceId === candidate.evidenceId)
-        if (!fact || fact.scopeId !== input.scopeId || (atom && (atom.status === 'excluded'
-          || atom.riskFlags.some(flag => ['sensitive_pii', 'prompt_injection_like_text'].includes(flag))))
-          || !fact.text.includes(candidate.text) || candidates.has(candidate.text)
-          || !/^[\p{L}\p{M} /·-]+$/u.test(candidate.text)
-          || /[\d%％\r\n【】<>]|主导|独立|全权|精通|显著|大幅|提升|降低|增长|节省/u.test(candidate.text)) {
-          report('WRITER_GAP_CANDIDATE_INVALID', '参考项必须是同经历原文中的短语，不含数字、效果预设或责任升级。')
-        }
-        candidates.add(candidate.text)
-      }
-      if (['problem', 'research_problem'].includes(segment.template) && segment.candidates.length) {
-        report('WRITER_GAP_CANDIDATE_INVALID', '实际业务或研究问题由本人补充，不把已知业务场景包装为未确认痛点选项。')
+        report('WRITER_METRIC_GAP_INVALID', '指标锚点只能用于单项指标留白。')
       }
     }
   }
@@ -421,8 +389,6 @@ function inspectDetailGap(gap: GapSegment | RequiredDetailGap, input: SkeletonIn
   if (!['missing', 'ambiguous'].includes(detail.sourceState) || detail.answerEvidenceIds.length
     || input.gapContextComplete === false) report('WRITER_DETAIL_INVALID', '不能把已知答案、缺少实践或不完整上下文转成用户空位。', {
       subcode: detail.sourceState === 'known' || detail.answerEvidenceIds.length ? 'KNOWN_INFORMATION_BLANKED' : 'GAP_CONTEXT_INCOMPLETE', detailId: detail.detailId})
-  if (['metric_definition', 'metric_period', 'metric_population', 'human_intervention'].includes(gap.template)
-    && gap.candidates.length) report('WRITER_GAP_CANDIDATE_INVALID', '真实指标口径只能由用户填写，不提供猜测候选。')
 }
 
 function inspectDetailAssessments(input: SkeletonInput, details: Map<string, DetailAssessment>, seen: Set<string>,
@@ -531,7 +497,7 @@ function inspectDependentClaim(claim: DependentClaim, input: SkeletonInput, deta
     if (part.kind === 'required_detail_gap') {
       inspectDetailGap(part, input, details, seen, new Set([...paragraphEvidenceIds, ...claim.sourceEvidenceIds]), report)
       if (!['metric_definition', 'metric_period', 'metric_population', 'human_intervention', 'implementation_stage'].includes(part.template)
-        || part.candidates.length || part.metric) report('WRITER_DEPENDENT_CLAIM_INVALID', '依赖结果只补真实口径或阶段，不猜测数值、效果或结论。')
+        || part.metric) report('WRITER_DEPENDENT_CLAIM_INVALID', '依赖结果只补真实口径或阶段，不猜测数值、效果或结论。')
     } else {
       if (part.evidenceIds.some(id => !claim.sourceEvidenceIds.includes(id))) report('WRITER_DEPENDENT_CLAIM_INVALID', '依赖结果文本只能引用该结果来源。')
       const fragment = part.text.replace(/^[，；,;\s]+|[。；;\s]+$/gu, '')

@@ -1,3 +1,4 @@
+import {admittedJobRequirementSpans, isJobRequirementText} from '@/shared/job-analysis'
 import type { CanonicalSourceDocument, JobRequirementBundle, ValidationIssue, ValidationResult } from '@/v5/types'
 import { validateJobExtractionCandidate } from '@/v5/evidence'
 import { writingIssue, writingNumbers } from '@/v5/writing/facts'
@@ -227,16 +228,20 @@ export interface JobTarget {
 
 export function buildJobTargets(candidate: TargetedJobExtraction, job: JobRequirementBundle): JobTarget[] {
   const profile = candidate.jobSuccessProfile
-  const localIds = new Map(candidate.requirementCandidates.map(item => [item.requirementLocalId,
-    job.requirementAtoms.find(atom => atom.sourceBlockId === item.sourceBlockId && atom.verbatimText === item.verbatimText
-      && atom.category === item.category && atom.normalizedRequirement === item.normalizedRequirement)?.requirementId]))
-  const canonical = (ids: string[]) => [...new Set(ids.flatMap(id => localIds.get(id) ? [localIds.get(id)!] : []))]
+  const localIds = new Map(candidate.requirementCandidates.map(item => {
+    const admitted = admittedJobRequirementSpans(item.verbatimText, candidate.basicInfo)
+    const atoms = job.requirementAtoms.filter(atom => atom.sourceBlockId === item.sourceBlockId && admitted.some(part =>
+      atom.verbatimText === part.text && atom.category === (part.category ?? item.category)
+      && atom.normalizedRequirement === (part.start === 0 && part.end === item.verbatimText.length ? item.normalizedRequirement : part.text)))
+    return [item.requirementLocalId, atoms.map(atom => atom.requirementId)]
+  }))
+  const canonical = (ids: string[]) => [...new Set(ids.flatMap(id => localIds.get(id) ?? []))]
   const taskById = new Map(profile.tasks.map(task => [task.id, task]))
   const taskRequirements = (ids: string[]) => canonical(ids.flatMap(id => taskById.get(id)?.requirementLocalIds ?? []))
   const priorityOrder: JobTarget['priority'][] = ['core', 'supporting', 'optional', 'unclear']
   const taskPriority = (ids: string[]): JobTarget['priority'] => priorityOrder.find(priority => ids.some(id => taskById.get(id)?.priority === priority)) ?? 'unclear'
   return [
-    ...profile.tasks.map(task => ({ id: task.id, kind: 'task' as const, text: task.text, basis: task.provenance.basis,
+    ...profile.tasks.filter(task => (!task.requirementLocalIds.length || canonical(task.requirementLocalIds).length > 0) && isJobRequirementText(task.text, candidate.basicInfo)).map(task => ({ id: task.id, kind: 'task' as const, text: task.text, basis: task.provenance.basis,
       priority: task.priority, taskIds: [task.id], requirementIds: canonical(task.requirementLocalIds) })),
     ...profile.successConditions.map(condition => ({ id: condition.id, kind: 'condition' as const, text: condition.text,
       basis: condition.provenance.basis, priority: taskPriority(condition.taskIds), taskIds: condition.taskIds, requirementIds: taskRequirements(condition.taskIds) })),

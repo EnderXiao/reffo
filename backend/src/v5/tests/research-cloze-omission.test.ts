@@ -66,7 +66,7 @@ function withFindingBlank(f: ReturnType<typeof fixture>): WrittenEntry {
   Object.assign(detail, {decision: 'supplement', expressionState: 'underspecified', reason: '有实际研究且关联目标任务，用户补一项发现即可解释方案判断。'})
   const paragraph = written.paragraphs.find(paragraph => paragraph.evidenceIds.some(id => detail.anchorEvidenceIds.includes(id)))!
   const segments = normalizeOptionalGapPunctuation([...paragraph.segments!, {kind: 'optional_gap_clause', detailId: detail.detailId,
-    template: 'research_finding', hint: '补一项影响方案选择的用户发现，体现岗位要求的研究与产品判断能力。', candidates: []}])
+    template: 'research_finding', hint: '补一项影响方案选择的用户发现，体现岗位要求的研究与产品判断能力。'}])
   Object.assign(paragraph, {segments, text: projectFactSegments(segments), evidenceIds: segmentEvidenceIds(segments)})
   return written
 }
@@ -100,7 +100,7 @@ test('exhausted omission assessment adds the justified finding blank while retai
   const f = fixture()
   const paragraph = f.written.paragraphs[0]
   paragraph.segments = normalizeOptionalGapPunctuation([...paragraph.segments!, {kind: 'optional_gap_clause', detailId: 'role-detail',
-    template: 'role_detail', hint: '补上你负责的具体环节，让招聘者看清个人贡献。', candidates: []}])
+    template: 'role_detail', hint: '补上你负责的具体环节，让招聘者看清个人贡献。'}])
   const original = structuredClone(f.written)
   const recovered = safeRecoveredEntry(f.entry, {written: f.written, issues: inspectDetailLedger(f)})
   expect(recovered.paragraphs[0].text).toBe(original.paragraphs[0].text)

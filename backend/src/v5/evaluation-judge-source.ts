@@ -225,7 +225,7 @@ function validateSourceResult(input: {
     || typeof input.payload.usedSafeFallback !== 'boolean'
     || typeof input.payload.usedAnyFallback !== 'boolean'
     || !isRecord(input.payload.matchScore)
-    || typeof input.payload.matchScore.score !== 'number'
+    || (input.payload.matchScore.score !== null && typeof input.payload.matchScore.score !== 'number')
     || !isRecord(input.payload.qualityGates)
     || !isRecord(input.payload.deliveryDiagnostics)
     || typeof input.payload.executionStatus !== 'string'

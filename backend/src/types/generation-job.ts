@@ -1,14 +1,18 @@
 import type {v5SingleStepAdapter} from '@/v5/single-step-adapter'
+import {sanitizeWritingRecoveryDiagnostics, type WritingRecoveryDiagnostics} from '@/v5/writing/recovery-diagnostics'
 
 export type GenerationJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 export type GenerationJobStage = 'analysis' | 'matching' | 'optimized' | 'interview' | 'saving'
 export type GenerationJobSubstage = 'resume_analysis' | 'job_analysis' | 'matching' | 'generation' | 'interview' | 'saving' | null
+export type GenerationInterviewStatus = 'pending' | 'running' | 'done' | 'failed' | 'unavailable'
 export interface GenerationJobFailure {
   code: string
   stage: GenerationJobStage
   runId?: string
   issueCodes: string[]
-  writingRecovery?: import('@/v5/writing/recovery-diagnostics').WritingRecoveryDiagnostics
+  blockingIssueCodes?: string[]
+  warningIssueCodes?: string[]
+  writingRecovery?: WritingRecoveryDiagnostics
   retryable: boolean
   action: string
   occurredAt: string
@@ -24,6 +28,7 @@ export interface GenerationJobInput {
   location: string
 }
 export interface GenerationJobPayload {
+  scorePolicy?: import('@/config/env').MatchScorePolicy
   input: GenerationJobInput
   releaseFingerprint?: string
   stageFingerprints?: Partial<Record<'extraction'|'matching'|'generation'|'interview',string>>
@@ -56,6 +61,9 @@ export interface GenerationJob {
   result_revision?: number
   claimed_by?: string | null
   payload: GenerationJobPayload
+  interview_status?: GenerationInterviewStatus | null
+  interview_available_at?: string | null
+  interview_lease_token?: string | null
 }
 export type GenerationStepStatus = 'pending' | 'generating' | 'done' | 'failed'
 export interface GenerationJobProgress {
@@ -65,7 +73,7 @@ export interface GenerationJobProgress {
   optimized: GenerationStepStatus
   interview: GenerationStepStatus
 }
-export type GenerationJobSummary = Omit<GenerationJob, 'user_id' | 'principal_kind' | 'payload' | 'lease_token' | 'lease_expires_at' | 'quota_charged' | 'claimed_by' | 'version' | 'substage' | 'result_revision'> & {
+export type GenerationJobSummary = Omit<GenerationJob, 'user_id' | 'principal_kind' | 'payload' | 'lease_token' | 'lease_expires_at' | 'quota_charged' | 'claimed_by' | 'version' | 'substage' | 'result_revision' | 'interview_available_at' | 'interview_lease_token'> & {
   company: string
   position: string
   location: string
@@ -80,7 +88,7 @@ export type GenerationJobSummary = Omit<GenerationJob, 'user_id' | 'principal_ki
 }
 function currentSubstage(job: GenerationJob): GenerationJobSubstage {
   if (job.status === 'completed' || job.status === 'cancelled') return null
-  if (job.substage !== undefined) return job.substage
+  if (job.substage !== undefined && job.substage !== null) return job.substage
   if (job.status !== 'running') return null
   if (job.stage === 'analysis') return 'resume_analysis'
   if (job.stage === 'matching') return 'matching'
@@ -88,8 +96,26 @@ function currentSubstage(job: GenerationJob): GenerationJobSubstage {
   if (job.stage === 'interview') return 'interview'
   return job.stage === 'saving' ? 'saving' : null
 }
+
+function publicGenerationFailure(failure: GenerationJobFailure): GenerationJobFailure {
+  const {code, stage, runId, issueCodes, blockingIssueCodes, warningIssueCodes, retryable, action, occurredAt} = failure
+  const recovery = sanitizeWritingRecoveryDiagnostics(failure.writingRecovery)
+  return {code, stage, ...(runId ? {runId} : {}), issueCodes, retryable, action, occurredAt,
+    ...(blockingIssueCodes ? {blockingIssueCodes} : {}), ...(warningIssueCodes ? {warningIssueCodes} : {}),
+    ...(recovery ? {writingRecovery: {
+      initialIssueCodes: recovery.initialIssueCodes, finalIssueCodes: recovery.finalIssueCodes,
+      recoveredEntryIds: recovery.recoveredEntryIds,
+      decisions: recovery.decisions.map(({attempt, entryId, disposition, issueCodes: codes, issueSubcodes, paragraphIndices, candidateDigest, outcome}) => ({
+        attempt, entryId, disposition, issueCodes: codes,
+        ...(issueSubcodes && !codes.includes('WRITER_EDITORIAL_LEAK') ? {issueSubcodes} : {}),
+        ...(paragraphIndices ? {paragraphIndices} : {}), ...(candidateDigest ? {candidateDigest} : {}), ...(outcome ? {outcome} : {}),
+      })),
+    }} : {}),
+  }
+}
+
 export function summarizeGenerationJob(job: GenerationJob): GenerationJobSummary {
-  const {payload} = job
+  const {user_id, payload, lease_token, lease_expires_at, quota_charged, interview_available_at, interview_lease_token, ...summary} = job
   const basic = payload.matching?.jd_structure?.basic_info
   const failedStage = payload.failure?.stage
   const substage = currentSubstage(job)
@@ -98,6 +124,7 @@ export function summarizeGenerationJob(job: GenerationJob): GenerationJobSummary
       : substage === 'job_analysis' ? 'generating' : ['matching','generation','interview','saving'].includes(substage??'') ? 'done' : 'pending'
   return {
     id:job.id,status:job.status,stage:job.stage,background:job.background,
+    ...(job.interview_status ? {interview_status: job.interview_status} : {}),
     read_at:job.read_at,confirmed_at:job.confirmed_at,history_id:job.history_id,error:job.error,
     created_at:job.created_at,updated_at:job.updated_at,
     version: job.version ?? 0,
@@ -115,7 +142,7 @@ export function summarizeGenerationJob(job: GenerationJob): GenerationJobSummary
     position: payload.input.position || basic?.title || '目标岗位',
     location: payload.input.location || basic?.location || '',
     score: payload.matching?.match_score ?? null,
-    ...(payload.failure ? {failure: payload.failure} : {}),
-    ...(payload.interviewFailure ? {interview_failure: payload.interviewFailure} : {}),
+    ...(payload.failure ? {failure: publicGenerationFailure(payload.failure)} : {}),
+    ...(payload.interviewFailure ? {interview_failure: publicGenerationFailure(payload.interviewFailure)} : {}),
   }
 }

@@ -1579,6 +1579,8 @@ export default function PageView({
                 )}
               </View>
 
+              {resumeReference && <p className='reffo-result__locate-status' role='status'>已定位：{resumeReference.location}</p>}
+
               {recoveryConflict && <div className='reffo-completion__recovery' role='alert'>
                 <p className='reffo-completion__recovery-text'>这份历史和本地编辑稿都有更新，请选择要继续使用的版本。选择前不会覆盖历史。</p>
                 <button type='button' className='reffo-completion__action reffo-completion__action--recovery' onClick={() => { if (canLeaveEditor()) void handleResolveRecovery?.('history').catch(() => feedback.error('恢复失败，请重试')) }}>载入历史版本</button>

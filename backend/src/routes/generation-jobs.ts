@@ -186,6 +186,12 @@ export const generationJobRoutes=new Elysia({prefix:'/api/v1/generation-jobs'})
       ||(action==='retry'&&job.status!=='failed'&&!job.payload.interviewFailure)
       ||(action==='cancel'&&!['queued','running','failed','cancelled'].includes(job.status)))throw new GuestAccessError('JOB_STATE_CHANGED','任务状态已更新，请刷新后重试',409)
     const now=new Date().toISOString()
+    if(action==='cancel'&&owner.kind==='user'){
+      const stopped=await generationJobRepository.stop(job.user_id,job.id)
+      if(!stopped)throw new GuestAccessError('JOB_STATE_CHANGED','任务状态已更新，请刷新后重试',409)
+      publishGenerationJobUpdate(stopped)
+      return{success:true,data:summarizeGenerationJob(stopped)}
+    }
     let changes:Partial<GenerationJob>=action==='background'?{background:true}:action==='read'?{read_at:job.read_at||now}
       :action==='confirm'?{confirmed_at:job.confirmed_at||now,read_at:job.read_at||now}:action==='cancel'?{status:'cancelled',lease_token:null,substage:null}
         :generationJobRetryChanges(job,singleStepFingerprint(),now)

@@ -1042,7 +1042,7 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
   }
 
   const handlePrimaryAction = async () => {
-    if (currentStep === 'resumeSummary') {
+    if (currentStep === 'resumeSummary' && !(isLandingFlow && shouldAutoGenerateLanding)) {
       if (!latestSourceResume) {
         await transitionToStep('resumeUpload', 'back')
         return true
@@ -1052,7 +1052,7 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
       return true
     }
 
-    if (!canSaveCurrentStep) {
+    if (!canSaveCurrentStep && !(isLandingFlow && shouldAutoGenerateLanding)) {
       feedback.message(
         currentStep === 'resumeUpload'
           ? '请先填写或整理 Markdown 简历'
@@ -1066,7 +1066,7 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
       return false
     }
 
-    if (currentStep === 'resumeUpload') {
+    if (currentStep === 'resumeUpload' && !(isLandingFlow && shouldAutoGenerateLanding)) {
       setIsSavingCurrentStep(true)
 
       try {
@@ -1407,14 +1407,17 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
       : latestSourceResume?.resumeMarkdown.trim() ||
         workspaceSourceResume.trim() ||
         resumeUploadState.markdown.trim()
+    const jobDescription = isLandingFlow
+      ? landingJob?.content || jobDescriptionState.content
+      : jobDescriptionState.content
 
     if (
       !shouldAutoGenerateLanding ||
       autoGenerateStartedRef.current ||
-      currentStep !== 'jobDescription' ||
+      (!isLandingFlow && currentStep !== 'jobDescription') ||
       (!isLandingFlow && !hasResolvedLatestSourceResume) ||
       !resumeMarkdown ||
-      !jobDescriptionState.content.trim()
+      !jobDescription.trim()
     ) {
       return
     }

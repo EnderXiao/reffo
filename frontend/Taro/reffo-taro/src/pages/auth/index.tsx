@@ -135,6 +135,10 @@ export default function AuthPage() {
   const signOut = useAuthStore(state => state.signOut)
   const phaseContent = getPhaseContent(phase, email)
 
+  const openComplianceView = (view: 'privacy' | 'terms') => {
+    void route.navigate(routePaths.profileContent, {view})
+  }
+
   useEffect(() => {
     let active = true
     void storage.getItem(REMEMBERED_EMAIL_STORAGE_KEY).then(value => {
@@ -566,6 +570,12 @@ export default function AuthPage() {
       >
         <Text>{loading ? '正在登录...' : '登录'}</Text>
       </View>
+      <View className='reffo-auth__legal-links'>
+        <Text>使用 Reffo 前请阅读</Text>
+        <Text role='button' onClick={() => openComplianceView('terms')}>用户协议</Text>
+        <Text>和</Text>
+        <Text role='button' onClick={() => openComplianceView('privacy')}>隐私政策</Text>
+      </View>
     </View>
   )
 
@@ -589,6 +599,12 @@ export default function AuthPage() {
       {error ? <Text className='reffo-auth__error'>{error}</Text> : null}
       <View className={classNames('reffo-auth__primary', {'reffo-auth__primary--loading': loading})} role='button' aria-disabled={loading} onClick={() => void handleRegister()}>
         <Text>{loading ? '正在确认...' : '确认注册'}</Text>
+      </View>
+      <View className='reffo-auth__legal-links'>
+        <Text>注册前请阅读</Text>
+        <Text role='button' onClick={() => openComplianceView('terms')}>用户协议</Text>
+        <Text>和</Text>
+        <Text role='button' onClick={() => openComplianceView('privacy')}>隐私政策</Text>
       </View>
     </View>
   )
