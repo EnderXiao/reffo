@@ -11,7 +11,7 @@ import {findResumeReferenceLines, isCurrentResumeReference, type ResumeReference
 import {useResumeCompletionEditor, type CompletionCommit} from '../model/useResumeCompletionEditor'
 import {ResumeDocument} from './ResumeDocument.h5'
 import {downloadCompletionResume} from '../utils/resume-download.h5'
-import downloadIcon from '@/assets/result/download.svg'
+import downloadIcon from '@/assets/share/down_arrow.svg'
 import './completion-editor.h5.scss'
 
 export function ResumePanel({result, companyName, positionName, onOptimizedResumeChange, onCompletionDocumentChange,

@@ -1248,6 +1248,8 @@ html[data-reffo-view-transition='forward'] .reffo-result--from-generation {
   cursor: pointer;
 }
 
+
+
 .reffo-result__download--disabled {
   background: linear-gradient(90deg, #bfbfbf 0%, #dedede 100%);
   box-shadow: 0 8PX 14PX rgba(154, 167, 187, 0.12);
@@ -1258,6 +1260,8 @@ html[data-reffo-view-transition='forward'] .reffo-result--from-generation {
   display: block;
   width: 11px;
   height: 10px;
+  overflow: visible;
+  filter: brightness(0) invert(1);
 }
 
 .reffo-result__markdown {
@@ -1312,6 +1316,7 @@ html[data-reffo-view-transition='forward'] .reffo-result--from-generation {
   margin-left: 5px;
   vertical-align: 1px;
   cursor: pointer;
+  overflow: visible;
 }
 
 .reffo-result__markdown-editor {
