@@ -19,7 +19,7 @@ import {dashboardRoutes} from '@/routes/dashboard'
 import {dashboardDiagnosticsRoutes} from '@/routes/dashboard-diagnostics'
 import {dashboardPagesRoutes} from '@/routes/dashboard-pages'
 import {trackingRequirementRoutes} from '@/routes/tracking-requirements'
-import {generationJobWorker} from '@/services/generation-jobs'
+import {generationJobWorker, guestGenerationWorker} from '@/services/generation-jobs'
 import {guestGenerationRepository} from '@/repositories/guest-generation-repository'
 import {resumeInterviewWorker} from '@/services/resume-interview-tasks'
 import {resumeExportRoutes} from '@/routes/resume-export'
@@ -130,6 +130,7 @@ async function bootstrap() {
   const transientCleanup=setInterval(()=>{void Promise.all([cleanupResumeTransientData(),cleanupProviderCallEvents(),guestGenerationRepository.cleanup()]).catch(()=>console.error('[Retention] 短期数据清理暂未完成'))},60_000)
   transientCleanup.unref?.()
   generationJobWorker.start()
+  guestGenerationWorker.start()
   resumeInterviewWorker.start()
 
   console.log('\n🚀 Reffo MVP 服务启动成功！')

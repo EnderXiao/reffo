@@ -2,6 +2,7 @@ import {loadCompletionBaselineBundle} from './resume-completion-baseline'
 import {persistGenerationInputTrace} from './generation-input-trace'
 import {generationJobRepository, type GenerationJobRepository} from '@/repositories/generation-job-repository'
 import {resumeHistoryRepository} from '@/repositories/resume-history-repository'
+import {guestGenerationRepository} from '@/repositories/guest-generation-repository'
 import {singleStepFingerprint, v5SingleStepAdapter} from '@/v5/single-step-adapter'
 import {summarizeGenerationJob, type GenerationJob} from '@/types/generation-job'
 import type {ResultSessionProgressRecord, SaveResumeHistoryInput} from '@/types'
@@ -281,3 +282,33 @@ export class GenerationJobWorker {
 }
 
 export const generationJobWorker = new GenerationJobWorker()
+const guestGenerationRepositoryAdapter: Pick<GenerationJobRepository, 'claim' | 'renew' | 'patch' | 'commit' | 'stop' | 'quota'> = {
+  claim: () => guestGenerationRepository.claim(),
+  renew: job => guestGenerationRepository.renew(job),
+  patch: (owner, id, changes, guard) => guestGenerationRepository.patch(owner, id, changes, guard),
+  commit: async (job, next) => guestGenerationRepository.patch(job.user_id, job.id, {
+    stage: next.stage, payload: next.payload, status: next.status, history_id: null,
+  }),
+  stop: async (userId, id, failure) => {
+    const current = await guestGenerationRepository.get(userId, id)
+    if (!current || current.status === 'completed') return null
+    return guestGenerationRepository.patch(userId, id, {
+      status: failure ? 'failed' : 'cancelled',
+      payload: failure?.payload ?? current.payload,
+      error: failure?.error ?? null,
+    })
+  },
+  quota: async () => {},
+}
+
+const guestGenerationHistories: Pick<ResumeHistoryRepositoryContract, 'findById'> = {
+  findById: async () => null,
+}
+
+export const guestGenerationWorker = new GenerationJobWorker(
+  guestGenerationRepositoryAdapter,
+  v5SingleStepAdapter,
+  guestGenerationHistories,
+  singleStepFingerprint,
+)
+

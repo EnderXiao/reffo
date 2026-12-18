@@ -34,7 +34,9 @@ function missing():never {throw new GuestAccessError('JOB_NOT_FOUND','未找到�
 async function ownedJob(headers:Record<string,string|undefined>,id:string){
   const owner=await principal(headers)
   if(owner.kind==='guest'&&owner.jobId!==id)return missing()
-  const job=await generationJobRepository.get(owner.userId,id)
+  const job=owner.kind==='guest'
+    ? await guestGenerationRepository.get(owner.userId,id)
+    : await generationJobRepository.get(owner.userId,id)
   if(!job)return missing()
   return {owner,job}
 }
