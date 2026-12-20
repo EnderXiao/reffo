@@ -25,10 +25,19 @@ function database() {
     background INTEGER NOT NULL DEFAULT 0, read_at TEXT, confirmed_at TEXT, history_id TEXT, error TEXT,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, lease_token TEXT, lease_expires_at TEXT NOT NULL,
   quota_charged INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL,
+  principal_kind TEXT NOT NULL DEFAULT 'user', version INTEGER NOT NULL DEFAULT 1,
+  substage TEXT, result_revision INTEGER NOT NULL DEFAULT 0, claimed_by TEXT,
   interview_status TEXT, interview_available_at TEXT, interview_lease_token TEXT
   ); CREATE INDEX IF NOT EXISTS generation_jobs_owner ON resume_generation_jobs(user_id, created_at);
   CREATE INDEX IF NOT EXISTS generation_jobs_pending ON resume_generation_jobs(status, lease_expires_at);`)
   const columns = db.query('PRAGMA table_info(resume_generation_jobs)').all() as Array<{name: string}>
+  const requiredColumns: Record<string, string> = {
+    version: 'INTEGER NOT NULL DEFAULT 1', result_revision: 'INTEGER NOT NULL DEFAULT 0',
+    principal_kind: "TEXT NOT NULL DEFAULT 'user'", substage: 'TEXT', claimed_by: 'TEXT',
+  }
+  for (const [column, definition] of Object.entries(requiredColumns)) {
+    if (!columns.some(item => item.name === column)) db.exec(`ALTER TABLE resume_generation_jobs ADD COLUMN ${column} ${definition}`)
+  }
   if (['interview_status', 'interview_available_at', 'interview_lease_token'].some(column => !columns.some(item => item.name === column))) {
     db.transaction(() => {
       const current = db.query('PRAGMA table_info(resume_generation_jobs)').all() as Array<{name: string}>
