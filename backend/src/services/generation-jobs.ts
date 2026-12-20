@@ -208,7 +208,9 @@ export class GenerationJobWorker {
       }
       if (!job.payload.matching) {
         if (job.stage !== 'matching') await save({stage: 'matching'})
-        const result = await this.adapter.match(job.payload.analysis!.structured_resume, job.payload.input.jd_text, job.user_id)
+        const result = await this.adapter.match(job.payload.analysis!.structured_resume, job.payload.input.jd_text, job.user_id, {
+          onPhase: async phase => { await save({substage: phase}) },
+        })
         await persistGenerationInputTrace(job, 'matching', result.runId)
         const payload = {...job.payload, matching: result.data, stageFingerprints: completedStageFingerprints(job.payload, 'matching'),
           traceRunIds: {...job.payload.traceRunIds, ...(result.runId ? {matching: result.runId} : {})}}
