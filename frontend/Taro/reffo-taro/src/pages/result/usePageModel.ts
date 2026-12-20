@@ -105,6 +105,11 @@ function getDefaultProgress(result: Partial<ProcessResult> | null): LatestResult
   }
 }
 
+function jobIdFromHistory(id: string) {
+  const match = /^(?:JOB|GUEST)-(.+)$/.exec(id)
+  return match ? match[1] : id
+}
+
 function getHistoryProgress(history: ResumeHistory): LatestResultSessionProgress {
   if (!history.progress) return {...DONE_PROGRESS}
 
@@ -763,6 +768,44 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
 
   const loadFromHistory = async (id: string) => {
     const epoch = pageEpochRef.current
+    if (id.startsWith('GUEST-')) {
+      try {
+        const jobId = generationJobIdRef.current || jobIdFromHistory(id)
+        const {task, history} = await generationTasksApi.result(jobId, 'guest')
+        if (epoch !== pageEpochRef.current) return
+        if (!history) throw new Error('游客结果暂不可用')
+        const processResult = buildResultFromHistory(history)
+        const context = buildContextFromHistory(history)
+        const progress = {...DONE_PROGRESS, ...task.progress, ...history.progress}
+        const session: LatestResultSession = {
+          result: processResult,
+          context,
+          progress,
+          originHistoryId: id,
+          baseHistorySnapshot: historyCompletionBaseline(history),
+        }
+        latestSessionRef.current = session
+        sessionSequenceRef.current = session.sessionSequence ?? 0
+        setResult(processResult)
+        setResultContext(context)
+        setProgress(progress)
+        setSaved(false)
+        setSavedHistoryId(id)
+        remoteHistoryIdRef.current = id
+        savedSnapshotRef.current = resultSnapshotKey(processResult)
+        setCompletionSaveStatus('idle')
+        requiresBaselineRefreshRef.current = false
+        recoveryRef.current = null
+        syncWorkspaceResult(processResult, context)
+        setLoading(false)
+      } catch (error) {
+        if (epoch === pageEpochRef.current) {
+          setLoading(false)
+          feedback.message(error instanceof Error ? error.message : '游客结果暂不可用')
+        }
+      }
+      return
+    }
     try {
       const [remote, local] = await Promise.allSettled([
         loadOwnedHistory(id),

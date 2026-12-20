@@ -282,18 +282,24 @@ export class GenerationJobWorker {
 }
 
 export const generationJobWorker = new GenerationJobWorker()
+const substageForStage = (stage: GenerationJob['stage']) => stage === 'analysis' ? 'resume_analysis' : stage === 'matching' ? 'matching' : stage === 'optimized' ? 'generation' : stage === 'interview' ? 'interview' : 'saving'
+
 const guestGenerationRepositoryAdapter: Pick<GenerationJobRepository, 'claim' | 'renew' | 'patch' | 'commit' | 'stop' | 'quota'> = {
   claim: () => guestGenerationRepository.claim(),
   renew: job => guestGenerationRepository.renew(job),
-  patch: (owner, id, changes, guard) => guestGenerationRepository.patch(owner, id, changes, guard),
+  patch: (owner, id, changes, guard) => guestGenerationRepository.patch(owner, id, {
+    ...changes,
+    ...(changes.stage ? {substage: changes.substage ?? substageForStage(changes.stage)} : {}),
+  }, guard),
   commit: async (job, next) => guestGenerationRepository.patch(job.user_id, job.id, {
-    stage: next.stage, payload: next.payload, status: next.status, history_id: null,
+    stage: next.stage, substage: substageForStage(next.stage), payload: next.payload, status: next.status, history_id: null,
   }),
   stop: async (userId, id, failure) => {
     const current = await guestGenerationRepository.get(userId, id)
     if (!current || current.status === 'completed') return null
     return guestGenerationRepository.patch(userId, id, {
       status: failure ? 'failed' : 'cancelled',
+      substage: substageForStage(failure?.stage ?? current.stage),
       payload: failure?.payload ?? current.payload,
       error: failure?.error ?? null,
     })
@@ -311,4 +317,3 @@ export const guestGenerationWorker = new GenerationJobWorker(
   guestGenerationHistories,
   singleStepFingerprint,
 )
-
