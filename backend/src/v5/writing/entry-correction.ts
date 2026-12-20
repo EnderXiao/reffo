@@ -5,7 +5,7 @@ import type {EntryCorrectionDecision} from './recovery-diagnostics'
 import { SupportedWritingError } from './compiler'
 import { entryWritingOutputSchema, entryWritingPayload, type EntryBrief, type EntryWritingPlan, type WrittenEntry } from './entries'
 import { EntrySetValidationError, inspectEntrySet } from './entry-set'
-import {repairCoverageLedger} from './detail-ledger'
+import {isMatchExpansionDetail, repairCoverageLedger, stableDetailIds} from './detail-ledger'
 import {projectFactSegments, segmentEvidenceIds} from './entry-skeleton'
 import {writingNumbers} from './facts'
 
@@ -235,6 +235,55 @@ function mergeCorrectedEntry(original: WrittenEntry, replacement: WrittenEntry, 
   }
 }
 
+function quarantineInvalidMatchExpansionGaps(output: ReturnType<typeof entryWritingOutputSchema.parse>,
+  plan: EntryWritingPlan, error: SupportedWritingError) {
+  if (output.contractVersion !== 'entry-writing-v6') return undefined
+  const dropByEntry = new Map<string, Set<string>>()
+  for (const issue of error.issues) {
+    if (issue.severity !== 'error' || !issue.detailId) continue
+    const modelEntryId = issue.writingOrigin?.kind === 'model' ? issue.writingOrigin.entryId : undefined
+    const owners = modelEntryId
+      ? plan.entries.filter(entry => entry.entryId === modelEntryId)
+      : plan.entries.filter(entry => ownsIssue(entry, issue))
+    if (owners.length !== 1) continue
+    const brief = owners[0]
+    const written = output.entries.find(entry => entry.entryId === brief.entryId)
+    if (!written?.detailAssessments) continue
+    const ids = stableDetailIds(brief, written.detailAssessments)
+    const detail = written.detailAssessments.find(item => ids.get(item.detailId) === issue.detailId)
+    if (!detail || !isMatchExpansionDetail(brief, {...detail, detailId: issue.detailId})) continue
+    const stableDetailId = ids.get(detail.detailId) ?? detail.detailId
+    const hasDependentUse = written.paragraphs.some(paragraph => paragraph.segments?.some(segment => segment.kind === 'dependent_claim'
+      && (segment.requiredDetailIds.includes(detail.detailId) || segment.requiredDetailIds.includes(stableDetailId)
+        || segment.parts.some(part => part.kind === 'required_detail_gap' && [detail.detailId, stableDetailId].includes(part.detailId)))))
+    if (hasDependentUse) continue
+    const dropIds = dropByEntry.get(brief.entryId) ?? new Set<string>()
+    dropIds.add(detail.detailId)
+    dropByEntry.set(brief.entryId, dropIds)
+  }
+  if (!dropByEntry.size) return undefined
+  const updated = {...output, entries: output.entries.map(written => {
+    const brief = plan.entries.find(entry => entry.entryId === written.entryId)
+    const dropIds = brief && dropByEntry.get(brief.entryId)
+    if (!brief || !dropIds?.size) return written
+    const stableIds = new Set([...dropIds].map(id => stableDetailIds(brief, written.detailAssessments ?? []).get(id) ?? id))
+    const paragraphs = written.paragraphs.flatMap(paragraph => {
+      if (!paragraph.segments) return [paragraph]
+      const segments = paragraph.segments.filter(segment => !(segment.kind === 'optional_gap_clause'
+        && segment.detailId && (dropIds.has(segment.detailId) || stableIds.has(segment.detailId))))
+      if (segments.length === paragraph.segments.length) return [paragraph]
+      if (!segments.some(segment => segment.kind === 'fact')) return []
+      return [{...paragraph, segments, text: projectFactSegments(segments), evidenceIds: segmentEvidenceIds(segments)}]
+    })
+    const removedIds = new Set([...dropIds, ...stableIds])
+    return {...written, paragraphs,
+      detailAssessments: written.detailAssessments?.filter(detail => !dropIds.has(detail.detailId) && !stableIds.has(detail.detailId)),
+      actionReceipts: written.actionReceipts?.map(receipt => ({...receipt,
+        detailIds: receipt.detailIds.filter(id => !removedIds.has(id))}))}
+  })}
+  return {output: updated, entryIds: [...dropByEntry.keys()], detailIds: [...dropByEntry.values()].flatMap(ids => [...ids])}
+}
+
 /** 仅纠正可定位的事实错误；保留其他条目，每次重新校验完整成品。 */
 export async function writeValidatedEntries<T>(input: {
   plan: EntryWritingPlan
@@ -299,6 +348,20 @@ export async function writeValidatedEntries<T>(input: {
       if (!(failure instanceof SupportedWritingError)) throw failure
       let error = failure
       initialIssueCodes ??= [...new Set(error.issues.filter(issue => issue.severity === 'error').map(issue => issue.code))]
+      const quarantined = quarantineInvalidMatchExpansionGaps(output, input.plan, error)
+      if (quarantined) {
+        output = quarantined.output
+        record({attempt, entryId: quarantined.entryIds.length === 1 ? quarantined.entryIds[0] : null,
+          disposition: 'local_recovery', reason: 'optional_match_gap_quarantined', outcome: 'applied',
+          issueCodes: ['WRITER_DETAIL_INVALID'], issueSubcodes: ['MATCH_EXPANSION_GAP_REMOVED'],
+          candidateDigest: createDigest(quarantined.detailIds), locationKind: quarantined.entryIds.length === 1 ? 'generated' : 'global'})
+        try {
+          return {result: input.validate(output), repairAttempts: attempt}
+        } catch (nextError) {
+          if (!(nextError instanceof SupportedWritingError)) throw nextError
+          error = nextError
+        }
+      }
       const initialEditorial = mapErrors(error).filter(item => item.issue.code === EDITORIAL_LEAK && isCorrectable(error, item))
       const cleaned = output.entries.map(entry => {
         const issues = initialEditorial.filter(item => item.entries[0].entryId === entry.entryId).map(item => item.issue)
@@ -404,10 +467,18 @@ export async function writeValidatedEntries<T>(input: {
               const progressed = createDigest(recovered) !== createDigest(entry)
               changed ||= progressed
               recoveredIds.add(entry.entryId)
-              record({attempt, entryId: entry.entryId, disposition: 'local_recovery', outcome: progressed ? 'applied' : 'unchanged',
-                issueCodes: [...new Set(issues.map(issue => issue.code))], candidateDigest: createDigest(recovered)})
-              return recovered
-            })}
+          const gapIssue = issues.some(issue => issue.detailId && ['WRITER_DETAIL_INVALID', 'WRITER_GAP_ACTION_MISSING',
+            'WRITER_GAP_BOUNDARY_INVALID', 'WRITER_GAP_DECISION_INVALID', 'WRITER_KNOWN_ELEMENT_BLANKED',
+            'WRITER_METRIC_GAP_INVALID'].includes(issue.code))
+          const sourceFactIssue = issues.some(issue => ['WRITER_NUMBER_CHANGED', 'WRITER_BOUNDARY_LOST', 'WRITER_NEGATION_LOST',
+            'WRITER_OWNERSHIP_UPGRADE', 'WRITER_COLLABORATOR_ADDED', 'WRITER_UNSUPPORTED_TOOL', 'WRITER_PROFICIENCY_UPGRADE']
+            .includes(issue.code))
+          record({attempt, entryId: entry.entryId, disposition: 'local_recovery', outcome: progressed ? 'applied' : 'unchanged',
+            issueCodes: [...new Set(issues.map(issue => issue.code))], candidateDigest: createDigest(recovered),
+            ...(gapIssue ? {reason: 'optional_gap_quarantined' as const}
+              : sourceFactIssue ? {reason: 'source_fact_restored' as const} : {})})
+          return recovered
+        })}
           } catch (recoveryError) {
             if (recoveryError instanceof SupportedWritingError) fail(recoveryError, [...recoveredIds].filter(id => !failedIds.has(id)))
             throw recoveryError

@@ -1,7 +1,8 @@
 const locations = ['generated', 'fixed', 'global', 'ambiguous'] as const
 const detectionStages = ['entry', 'compiler', 'final_validation'] as const
 const reasons = ['deterministic_cleanup', 'fixed_block_cleanup', 'fixed_block_unrecoverable', 'ambiguous_origin',
-  'missing_origin', 'no_progress', 'ineligible_issue', 'attempt_limit', 'deadline', 'no_supported_fact'] as const
+  'missing_origin', 'no_progress', 'ineligible_issue', 'attempt_limit', 'deadline', 'no_supported_fact',
+  'optional_match_gap_quarantined', 'optional_gap_quarantined', 'source_fact_restored'] as const
 
 export interface EntryCorrectionDecision {
   attempt: number

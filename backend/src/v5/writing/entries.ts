@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import {buildDetailSeeds, inspectDetailLedger, relocateMisplacedGap, stableDetailIds, type DetailSeed} from './detail-ledger'
+import {bindDetailFollowUpFocus, bindDetailTaskFocus, buildDetailSeeds, inspectDetailLedger, relocateMisplacedGap, stableDetailIds, targetedGapHint, type DetailSeed} from './detail-ledger'
 import type {ActionReceipt, OptimizationAction} from '@/shared/resume-actions'
 import type { CompositionBlueprintSlot, CompositionSectionKey } from '@/v5/composition/contract'
 import type { EvidenceAtom, GenerationPolicy, ResumeEvidenceBundle, V5ResumePlan, ValidationIssue, WritingIssueOrigin } from '@/v5/types'
@@ -20,6 +20,7 @@ import {locateWritingIssue} from './issue-origin'
 import { cleanEditorialFormatting, hasIncompleteMetricValue, inspectEditorialText } from '@/v5/composition/source-display'
 import { hasCanonicalSourceLineSeparator } from '@/v5/composition/source-continuation'
 import { targetingEvidenceScores } from '@/v5/targeting/fit'
+import {buildEntryInquiryFocus, buildTaskFocusEvidenceLinks} from './task-support'
 import { EntrySetValidationError, inspectEntrySet } from './entry-set'
 import { workScopeBrief } from '@/v5/writing/work-coverage'
 import { canCompactEntryParagraphs, entryLayoutItemLimit, entryParagraphLimit, planEntryLayoutCorrections, ENTRY_LAYOUT_VERSION } from '@/v5/writing/entry-layout'
@@ -264,6 +265,9 @@ export interface EntryBrief {
   preparationTopics?: InterviewPreparationTopic[]
   coreEvidenceIds: string[]
   taskIds: string[]
+  targetTaskFocus?: Array<{id: string; text: string; priority: 'core' | 'supporting' | 'optional' | 'unclear';
+    relation: 'direct' | 'transferable' | 'partial'; evidenceIds: string[]; unprovenAspect?: string}>
+  targetInquiryFocus?: ReturnType<typeof buildEntryInquiryFocus>
   projectIdentity?: {text: string; evidenceIds: string[]}
   strategyActions?: EntryStrategyAction[]
   detailSeeds?: DetailSeed[]
@@ -421,6 +425,7 @@ export function buildEntryWritingPlan(input: {
 }): EntryWritingPlan {
   if (!input.base.targeting) throw new Error('ENTRY_WRITER_REQUIRES_TARGETING')
   const base = structuredClone(input.base), renderingPlan = structuredClone(input.plan)
+  const taskFocusLinks = buildTaskFocusEvidenceLinks({fit: input.base.targeting.fit, targets: input.base.targeting.targets, resume: input.resume})
   // Timeline-only jobs can retain a verbatim scope list without asking the
   // model to manufacture contributions. These fixed blocks share the budget.
   for (const scope of renderingPlan.scopePlans.filter(item => item.treatment === 'timeline_line')) {
@@ -536,7 +541,33 @@ export function buildEntryWritingPlan(input: {
     }
     entry.facts.sort((a, b) => (atoms.get(a.evidenceId)?.sourceSpan.start ?? 0) - (atoms.get(b.evidenceId)?.sourceSpan.start ?? 0))
     entry.coreEvidenceIds = [...new Set(entry.coreEvidenceIds)]
-    entry.taskIds = [...new Set(entry.taskIds)]
+    const taskEvidence = new Map<string, Map<'direct' | 'transferable' | 'partial', Set<string>>>()
+    if (business(entry.slot)) for (const fact of entry.facts) for (const [id, relation] of taskFocusLinks.get(fact.evidenceId) ?? []) {
+      const byRelation = taskEvidence.get(id) ?? new Map<'direct' | 'transferable' | 'partial', Set<string>>()
+      const evidenceIds = byRelation.get(relation) ?? new Set<string>()
+      evidenceIds.add(fact.evidenceId)
+      byRelation.set(relation, evidenceIds)
+      taskEvidence.set(id, byRelation)
+    }
+    entry.targetTaskFocus = [...taskEvidence].flatMap(([id, byRelation]) => {
+      const task = base.targeting?.profile.tasks.find(item => item.id === id)
+      if (!task || task.provenance.basis === 'unknown') return []
+      const relationRank = {direct: 0, transferable: 1, partial: 2}
+      return [...byRelation].sort(([a], [b]) => relationRank[a] - relationRank[b]).map(([relation, evidenceIds]) => {
+        const linkedAspect = base.targeting?.fit.links.find(link => link.targetId === id
+          && link.evidenceIds.some(evidenceId => evidenceIds.has(evidenceId)) && link.unprovenAspects?.length)
+          ?.unprovenAspects?.[0]?.text.trim().slice(0, 120)
+        return {id: task.id, text: task.text, priority: task.priority, relation, evidenceIds: [...evidenceIds],
+          ...(linkedAspect ? {unprovenAspect: linkedAspect} : {})}
+      })
+    })
+    entry.targetInquiryFocus = business(entry.slot) ? buildEntryInquiryFocus({fit: base.targeting!.fit,
+      targets: base.targeting!.targets, resume: input.resume, scopeId: entry.scopeId,
+      allowedEvidenceIds: entry.facts.map(fact => fact.evidenceId)}) : []
+    entry.taskIds = business(entry.slot)
+      ? [...new Set(entry.targetTaskFocus?.filter(task => task.relation !== 'partial').map(task => task.id) ?? [])]
+      : [...new Set(entry.taskIds)]
+    entry.detailSeeds = buildDetailSeeds(entry, input.resume.evidenceAtoms)
     const identity = input.resume.timeline.find(item => item.scopeId === entry.scopeId)
     if (identity) entry.projectIdentity = {text: [identity.organization, identity.title].filter(Boolean).join('｜'), evidenceIds: identity.evidenceIds}
   }
@@ -575,7 +606,7 @@ export function buildEntryWritingPlan(input: {
   const weights = entries.map(entry => {
     const words = new Intl.Segmenter('zh', { granularity: 'word' })
     const size = entry.facts.reduce((sum, fact) => sum + [...words.segment(fact.text)].filter(p => p.isWordLike).length, 0)
-    return Math.max(1, Math.sqrt(size)) * (business(entry.slot) ? 2 : 1) * (entry.taskIds.length ? 1.25 : 1)
+    return Math.max(1, Math.sqrt(size)) * (business(entry.slot) ? 2 : 1) * (entry.targetTaskFocus?.length ? 1.25 : 1)
   })
   const total = weights.reduce((sum, n) => sum + n, 0)
   entries.forEach((entry, index) => { entry.lengthHint.target = Math.floor(base.outputLength.softMax * 0.8 * weights[index] / Math.max(1, total)) })
@@ -603,18 +634,37 @@ export function entryWritingPayload(plan: EntryWritingPlan) {
     sourceRenderedSkills: (plan.base.fixedBlocks ?? []).filter(block => plan.base.blueprint.slots.some(slot => slot.kind === 'skill' && slot.slotId === block.slotId)),
     // Body first, abstraction last; presentation order remains server-owned.
     entries: [...plan.entries].sort((a, b) => Number(['summary', 'skills'].includes(a.section)) - Number(['summary', 'skills'].includes(b.section)) || a.order - b.order)
-      .map(entry => ({ entryId: entry.entryId, section: entry.section,
-        coverageRequired: entry.slot.kind === 'business_bullet',
-        paragraphLimit: entryParagraphLimit(entry.slot.kind === 'business_bullet',
-          plan.renderingPlan.scopePlans.find(scope => scope.scopeId === entry.scopeId)?.treatment === 'compress'),
-        purpose: SECTION_WRITING_ROLES[entry.section] ?? '准确呈现与岗位相关的源材料。',
-        facts: entry.facts, gapContextFacts: entry.gapContextFacts, gapContextComplete: entry.gapContextComplete, sourceUncertainties: entry.sourceUncertainties ?? [], coreEvidenceIds: entry.coreEvidenceIds, targetTaskIds: entry.taskIds,
-        informationRouting: entry.informationRouting ?? [], preparationTopics: entry.preparationTopics ?? [],
-        sourceClaimTemplates: (entry.sourceUncertainties ?? []).flatMap(signal => {const template = sourceClaimTemplateV6(signal); return template ? [template] : []}),
-        projectIdentity: entry.projectIdentity ?? null,
-        detailSeeds: entry.detailSeeds ?? [], editorialActions: entry.editorialActions ?? [],
-        ...(entry.strategyActions?.length ? { strategyActions: entry.strategyActions } : {}),
-        lengthHint: entry.lengthHint })),
+      .map(entry => {
+        const supportedTaskIds = new Set(entry.targetTaskFocus?.filter(task => task.relation !== 'partial').map(task => task.id) ?? [])
+        const targetInquiryFocus = (entry.targetInquiryFocus ?? []).filter(target => target.kind !== 'task'
+          || target.relation === 'partial' || !supportedTaskIds.has(target.id))
+        const priority = {core: 0, supporting: 1, optional: 2, unclear: 3}
+        const relation = {direct: 0, transferable: 1, partial: 2}
+        const matchReviewFocus = [...(entry.targetTaskFocus ?? []), ...targetInquiryFocus]
+          .filter(target => target.unprovenAspect)
+          .sort((a, b) => priority[a.priority] - priority[b.priority]
+            || relation[a.relation] - relation[b.relation] || a.id.localeCompare(b.id))[0]
+        return {
+          entryId: entry.entryId, section: entry.section,
+          coverageRequired: entry.slot.kind === 'business_bullet',
+          paragraphLimit: entryParagraphLimit(entry.slot.kind === 'business_bullet',
+            plan.renderingPlan.scopePlans.find(scope => scope.scopeId === entry.scopeId)?.treatment === 'compress'),
+          purpose: SECTION_WRITING_ROLES[entry.section] ?? '准确呈现与岗位相关的源材料。',
+          facts: entry.facts, gapContextFacts: entry.gapContextFacts, gapContextComplete: entry.gapContextComplete,
+          sourceUncertainties: entry.sourceUncertainties ?? [], coreEvidenceIds: entry.coreEvidenceIds, targetTaskIds: entry.taskIds,
+          // Target text is already present once in jobTargeting. Keep only the
+          // per-entry relation and evidence mapping here to avoid repeating JD tokens.
+          targetTaskFocus: (entry.targetTaskFocus ?? []).map(({text: _text, unprovenAspect: _unprovenAspect, ...focus}) => focus),
+          targetInquiryFocus: targetInquiryFocus.map(({text: _text, unprovenAspect: _unprovenAspect, ...focus}) => focus),
+          ...(matchReviewFocus ? {matchReviewFocus: {targetId: matchReviewFocus.id, unprovenAspect: matchReviewFocus.unprovenAspect}} : {}),
+          informationRouting: entry.informationRouting ?? [], preparationTopics: entry.preparationTopics ?? [],
+          sourceClaimTemplates: (entry.sourceUncertainties ?? []).flatMap(signal => {const template = sourceClaimTemplateV6(signal); return template ? [template] : []}),
+          projectIdentity: entry.projectIdentity ?? null,
+          detailSeeds: entry.detailSeeds ?? [], editorialActions: entry.editorialActions ?? [],
+          ...(entry.strategyActions?.length ? { strategyActions: entry.strategyActions } : {}),
+          lengthHint: entry.lengthHint,
+        }
+      }),
   }
 }
 
@@ -632,15 +682,28 @@ export function compileEntryWriting(input: {
     const brief = input.entryPlan.entries.find(entry => entry.entryId === written.entryId)
     if (!brief) continue
     const detailMap = stableDetailIds(brief, written.detailAssessments ?? [])
-    for (const detail of written.detailAssessments ?? []) detail.detailId = detailMap.get(detail.detailId)!
+    for (const detail of written.detailAssessments ?? []) {
+      detail.detailId = detailMap.get(detail.detailId)!
+      detail.targetTaskIds = bindDetailTaskFocus(brief, detail).targetTaskIds
+      detail.targetFollowUpIds = bindDetailFollowUpFocus(brief, detail).targetFollowUpIds ?? []
+    }
     const unitMap = new Map(written.paragraphs.map((paragraph, i) => [paragraph.unitId ?? `local:${i}`, `${written.entryId}:unit:${i}`]))
+    const detailById = new Map((written.detailAssessments ?? []).map(detail => [detail.detailId, detail]))
     for (const [index, paragraph] of written.paragraphs.entries()) {
       paragraph.unitId = `${written.entryId}:unit:${index}`
       for (const segment of paragraph.segments ?? []) {
-        if (segment.kind === 'optional_gap_clause' && segment.detailId) segment.detailId = detailMap.get(segment.detailId) ?? segment.detailId
+        if (segment.kind === 'optional_gap_clause' && segment.detailId) {
+          segment.detailId = detailMap.get(segment.detailId) ?? segment.detailId
+          const detail = detailById.get(segment.detailId)
+          if (detail?.decision === 'supplement') segment.hint = targetedGapHint(brief, detail, segment.metric, detail.anchorEvidenceIds) ?? segment.hint
+        }
         if (segment.kind === 'dependent_claim') {
           segment.requiredDetailIds = segment.requiredDetailIds.map(id => detailMap.get(id) ?? id)
-          for (const part of segment.parts) if (part.kind === 'required_detail_gap') part.detailId = detailMap.get(part.detailId) ?? part.detailId
+          for (const part of segment.parts) if (part.kind === 'required_detail_gap') {
+            part.detailId = detailMap.get(part.detailId) ?? part.detailId
+            const detail = detailById.get(part.detailId)
+            if (detail?.decision === 'supplement') part.hint = targetedGapHint(brief, detail, part.metric, detail.anchorEvidenceIds) ?? part.hint
+          }
         }
       }
     }
@@ -673,7 +736,8 @@ export function compileEntryWriting(input: {
       requireInformationRouting: output.contractVersion === ENTRY_WRITING_POLICY,
       requireDetails: ['entry-writing-v4', 'entry-writing-v5', ENTRY_WRITING_POLICY].includes(output.contractVersion), detailAssessments: written.detailAssessments,
       uncertaintyResolutions: written.uncertaintyResolutions, sourceUncertainties: entry.sourceUncertainties,
-      gapContextFacts: entry.gapContextFacts, gapContextComplete: entry.gapContextComplete, targetTaskIds: entry.taskIds,
+      gapContextFacts: entry.gapContextFacts, gapContextComplete: entry.gapContextComplete,
+      targetTaskIds: entry.taskIds, targetInquiryIds: (entry.targetInquiryFocus ?? []).map(item => item.id),
       facts: entry.facts, identityEvidenceIds: entry.projectIdentity?.evidenceIds, hasProjectIdentity: ['project', 'research'].includes(entry.section) && Boolean(entry.projectIdentity?.text),
       atoms: input.resume.evidenceAtoms, scopeId: entry.scopeId, business: entry.slot.kind === 'business_bullet', outputPath: entry.slot.outputPath, entryId: entry.entryId}
     let issues = inspectEntrySkeleton(skeleton)
@@ -843,13 +907,34 @@ export function compileEntryWriting(input: {
         return true
       }).join('').trim())).filter(paragraph => paragraph.text.trim())
       if (!paragraphs.length) continue
-      const repeatedDimensions = paragraphs.find(paragraph => hasRepeatedSkillDimensions(paragraph.text, priorSkillClauses))
-      if (repeatedDimensions) entryIssues.push(writingIssue('WRITER_SKILL_DIMENSIONS_REPEATED', entry.slot.outputPath, repeatedDimensions.evidenceIds,
-        '本技能条重述了sourceRenderedSkills已完整呈现的能力维度。仅重写此条，保留facts中未覆盖的真实竞品、交付或验证方法，以简短能力维度说明方法与产物；不复述固定技能清单，不叙述公司、时间、团队名单或项目过程。'))
+      const repeatedDimensions = paragraphs.filter(paragraph => hasRepeatedSkillDimensions(paragraph.text, priorSkillClauses))
+      if (repeatedDimensions.length) {
+        warnings.push(writingIssue('WRITER_SKILL_DIMENSIONS_REPEATED', entry.slot.outputPath,
+          [...new Set(repeatedDimensions.flatMap(paragraph => paragraph.evidenceIds))],
+          '技能条重复了已呈现的能力维度，已省略重复段落并保留其他技能内容。', 'warning'))
+        paragraphs = paragraphs.filter(paragraph => !repeatedDimensions.includes(paragraph))
+        usedSkillClauses.clear()
+        priorSkillClauses.forEach(clause => usedSkillClauses.add(clause))
+        for (const paragraph of paragraphs) for (const clause of paragraph.text.match(/[^；;。]+[；;。]?/gu) ?? []) {
+          const key = clause.replace(/[；;。]\s*$/u, '').trim()
+          if (key) usedSkillClauses.add(key)
+        }
+      }
       const business = entries.filter(item => item.slot.kind === 'business_bullet').flatMap(item => paragraphsById.get(item.entryId)!)
-      const repeatedCase = paragraphs.find(paragraph => hasRepeatedSkillCase(paragraph, business, input.entryPlan.base.expandedEvidenceIds))
-      if (repeatedCase) entryIssues.push(writingIssue('WRITER_SKILL_CASE_REPEATED', entry.slot.outputPath, repeatedCase.evidenceIds,
-        '技能段落大部分逐字复述同一来源的经历正文；请只改本技能条目，将已有方法组织为有来源的能力维度，不重讲项目过程、不新增工具、成果或角色。'))
+      const repeatedCases = paragraphs.filter(paragraph => hasRepeatedSkillCase(paragraph, business, input.entryPlan.base.expandedEvidenceIds))
+      if (repeatedCases.length) {
+        warnings.push(writingIssue('WRITER_SKILL_CASE_REPEATED', entry.slot.outputPath,
+          [...new Set(repeatedCases.flatMap(paragraph => paragraph.evidenceIds))],
+          '技能条重复叙述了经历正文中的案例，已省略重复段落并保留其他技能内容。', 'warning'))
+        paragraphs = paragraphs.filter(paragraph => !repeatedCases.includes(paragraph))
+        usedSkillClauses.clear()
+        priorSkillClauses.forEach(clause => usedSkillClauses.add(clause))
+        for (const paragraph of paragraphs) for (const clause of paragraph.text.match(/[^；;。]+[；;。]?/gu) ?? []) {
+          const key = clause.replace(/[；;。]\s*$/u, '').trim()
+          if (key) usedSkillClauses.add(key)
+        }
+      }
+      if (!paragraphs.length) continue
     }
     if (entry.section === 'summary') paragraphs = paragraphs.map(paragraph => {
       const sources = paragraph.evidenceIds.flatMap(id => input.entryPlan.base.expandedEvidenceIds[id] ?? [id])
@@ -1020,7 +1105,8 @@ export function compileEntryWriting(input: {
       requireInformationRouting: output.contractVersion === ENTRY_WRITING_POLICY,
       requireDetails: ['entry-writing-v4', 'entry-writing-v5', ENTRY_WRITING_POLICY].includes(output.contractVersion), detailAssessments: byId.get(entry.entryId)!.detailAssessments,
       uncertaintyResolutions: byId.get(entry.entryId)!.uncertaintyResolutions, sourceUncertainties: entry.sourceUncertainties,
-      gapContextFacts: entry.gapContextFacts, gapContextComplete: entry.gapContextComplete, targetTaskIds: entry.taskIds,
+      gapContextFacts: entry.gapContextFacts, gapContextComplete: entry.gapContextComplete,
+      targetTaskIds: entry.taskIds, targetInquiryIds: (entry.targetInquiryFocus ?? []).map(item => item.id),
       facts: entry.facts, identityEvidenceIds: entry.projectIdentity?.evidenceIds,
       hasProjectIdentity: ['project', 'research'].includes(entry.section) && Boolean(entry.projectIdentity?.text),
       atoms: input.resume.evidenceAtoms, scopeId: entry.scopeId, business: entry.slot.kind === 'business_bullet', outputPath: entry.slot.outputPath, entryId: entry.entryId})

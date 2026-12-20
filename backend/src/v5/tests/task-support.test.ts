@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { createTargetingFixture } from '@/v5/tests/targeting-fixtures'
 import { createV5ResultFixture } from '@/v5/tests/fixtures'
-import { buildTaskEvidenceLinks, buildTaskRelevanceLinks, writingLinkRelation } from '@/v5/writing/task-support'
+import { buildEntryInquiryFocus, buildTaskEvidenceLinks, buildTaskFocusEvidenceLinks, buildTaskRelevanceLinks, writingLinkRelation } from '@/v5/writing/task-support'
 import { buildWritingThemes } from '@/v5/writing/themes'
 import { buildWritingPlan, writingPayload } from '@/v5/writing/plan'
 import { targetingEvidenceScores, validateJobFitMap } from '@/v5/targeting/fit'
@@ -42,9 +42,27 @@ test('partial task evidence stays selectable and labeled partial, never upgraded
   const f = fixture()
   f.fit.links = [{ ...f.link, targetId: f.task.id, status: 'weak_signal' }]
   expect(buildTaskEvidenceLinks(f).size).toBe(0)
+  expect([...buildTaskFocusEvidenceLinks(f).get(f.business.evidenceId)!]).toEqual([[f.task.id, 'partial']])
   expect(targetingEvidenceScores(f.fit, f.targets, f.resume).has(f.business.evidenceId)).toBe(true)
   expect(writingLinkRelation(f.fit.links[0], f.task)).toBe('partial_task_evidence')
   expect(buildTaskRelevanceLinks(f).get(f.business.evidenceId)?.has(f.task.id)).toBe(true)
+})
+
+test('entry inquiry focus includes source-linked requirements from the same experience without making them task proof', () => {
+  const f = fixture()
+  const requirement: JobTarget = {id: 'requirement:store-research', kind: 'requirement',
+    text: '与督导、区域负责人和店长深入调研', priority: 'core', basis: 'explicit', taskIds: [], requirementIds: []}
+  const otherScope = {...f.business, evidenceId: 'other-scope-evidence', sourceScopeId: 'scope:other'}
+  f.resume.evidenceAtoms.push(otherScope)
+  f.targets.push(requirement)
+  f.fit.links = [
+    {...f.link, targetId: requirement.id, evidenceIds: [f.business.evidenceId, otherScope.evidenceId], status: 'weak_signal'},
+    {...f.link, targetId: 'unknown-target', evidenceIds: [f.business.evidenceId], status: 'direct'},
+  ]
+  const focus = buildEntryInquiryFocus({fit: f.fit, targets: f.targets, resume: f.resume,
+    scopeId: f.business.sourceScopeId, allowedEvidenceIds: [f.business.evidenceId, otherScope.evidenceId]})
+  expect(focus).toEqual([{id: requirement.id, kind: 'requirement', text: requirement.text, priority: 'core',
+    relation: 'partial', evidenceIds: [f.business.evidenceId]}])
 })
 
 test('removing false proof labels does not suppress a relevant partial-practice theme in favor of generic duties', () => {

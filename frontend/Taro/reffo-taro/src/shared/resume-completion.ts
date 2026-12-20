@@ -4,7 +4,7 @@ import { stableJsonStringify } from './json-value'
 
 export type FiveElement = 'responsibility' | 'project' | 'problem' | 'solution' | 'result'
 export type GapTemplate = 'problem' | 'research_problem' | 'method' | 'role_detail' | 'project_name' | 'design_deliverable' | 'metric_detail'
-  | 'implementation_stage' | 'metric_definition' | 'metric_period' | 'metric_population' | 'human_intervention' | 'identity_name' | 'research_finding'
+  | 'implementation_stage' | 'metric_definition' | 'metric_period' | 'metric_population' | 'human_intervention' | 'identity_name' | 'research_finding' | 'research_sample'
 export type GapFill = { state: 'empty' } | { state: 'filled'; value: string; origin: 'user' } | { state: 'omitted' }
 export interface CompletionAssociation { unitId?: string; actionIds?: string[] }
 export interface ResumeTextSegment extends CompletionAssociation { kind: 'text'; segmentId: string; markdown: string; origin: 'generated' | 'user'; replacedClaimIds?: string[] }
@@ -122,6 +122,7 @@ export const COMPLETION_TEMPLATES = {
   human_intervention: { element: 'solution', prefix: '，人工介入环节为', suffix: '', label: '人工介入环节', instruction: '填实际仍需人工处理的环节', benefit: '明确自动化与个人工作的边界' },
   identity_name: { element: 'identity', prefix: '', suffix: '', label: '姓名', instruction: '填写希望出现在简历中的真实姓名', benefit: '便于招聘方识别与联系；未填写时下载将省略姓名' },
   research_finding: { element: 'result', prefix: '，提炼的实际发现为', suffix: '', label: '一项实际研究发现', instruction: '填一项从已有访谈、问卷或分析中得到的具体发现', benefit: '让招聘者理解研究如何支持判断；不等于已被采纳或产生收益' },
+  research_sample: { element: 'solution', prefix: '，实际调研对象包括', suffix: '', label: '实际调研对象', instruction: '填实际参与调研、访谈或问卷的用户或岗位对象', benefit: '明确研究结论对应的人群与业务场景' },
 } as const
 
 type CompletionVersionInput = Pick<ResumeCompletionDocument, 'schemaVersion'> | string | undefined
@@ -148,6 +149,7 @@ const COMPLETION_HINTS: Record<GapTemplate, string> = {
   human_intervention: '补上你实际负责的人工处理环节，让招聘者看清个人贡献。',
   identity_name: '填写姓名，便于招聘方识别。',
   research_finding: '补一项影响方案选择的实际发现，体现你的研究与产品判断能力。',
+  research_sample: '补充实际调研对象，便于判断样本与岗位用户场景的关联。',
 }
 export function renderCompletionHint(gap: Pick<GapField, 'template' | 'hint'>): string {
   return gap.hint || COMPLETION_HINTS[gap.template]
