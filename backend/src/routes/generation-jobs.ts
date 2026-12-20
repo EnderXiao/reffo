@@ -202,6 +202,12 @@ export const generationJobRoutes=new Elysia({prefix:'/api/v1/generation-jobs'})
       if(!await renewBudget(job)&&job.payload.analysis&&!job.payload.optimized)throw new GuestAccessError('V5_CHECKPOINT_UNAVAILABLE','生成上下文已过期，请重新创建任务',409)
       if(job.payload.interviewFailure){const {interviewFailure:_removed,...payload}=job.payload;changes={...changes,status:'queued',stage:'interview',substage:'interview',payload,lease_token:null,lease_expires_at:now,error:null}}
     }
+    if(owner.kind==='guest'&&action!=='retry'){
+      const updated=await guestGenerationRepository.patch(job.user_id,job.id,{...changes},{status:job.status})
+      if(!updated)throw new GuestAccessError('JOB_STATE_CHANGED','任务状态已更新，请刷新后重试',409)
+      publishGenerationJobUpdate(updated)
+      return{success:true,data:summarizeGenerationJob(updated)}
+    }
     const updated=owner.kind==='guest'&&action==='retry'?await guestGenerationRepository.retry(owner.sessionId,owner.tokenHash,job.id,changes)
       :await generationJobRepository.patch(job.user_id,job.id,{...changes,version:(job.version??0)+1},{status:job.status})
     if(!updated)throw new GuestAccessError('JOB_STATE_CHANGED','任务状态已更新或重试次数已用完',409)

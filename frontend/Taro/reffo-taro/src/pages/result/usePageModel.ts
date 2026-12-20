@@ -1713,11 +1713,20 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
     }
   }
 
-  const handleBackHome = () => {
+  const handleBackHome = async () => {
     continuationRef.current += 1
     if (workspaceGenerationRunRef.current != null) {
       resumeWorkspaceActions.cancelGeneration(workspaceGenerationRunRef.current)
       workspaceGenerationRunRef.current = null
+    }
+    const jobId = generationJobIdRef.current
+    if (jobId) {
+      try {
+        const updated = await generationTasksApi.action(jobId, 'confirm', taskPrincipalRef.current)
+        useBackgroundGenerationStore.getState().upsert(updated)
+      } catch (error) {
+        console.warn('确认生成任务失败:', error)
+      }
     }
     if (enteredFromCard) {
       return route.reset(routePaths.home)
