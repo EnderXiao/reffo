@@ -99,12 +99,9 @@ export const RELAXED_RELEASE_ADVISORY_CODES = new Set([
   'REQUIREMENT_MATCH_MISSING',
   'REQUIREMENT_MATCH_DUPLICATE',
   'MATCH_STRENGTH_INVALID',
-  'PLAN_BUSINESS_BUDGET_UNDER_TARGET',
-  'INVALID_BUSINESS_BULLET_POLICY',
+  // Keep this specific output-level warning as requested. Plan structure,
+  // scope attribution, source references and factual safety remain blocking.
   'BUSINESS_SCOPE_EVIDENCE_MISMATCH',
-  'SCOPE_NON_BUSINESS_EVIDENCE',
-  'OMIT_WITH_BUSINESS_CLAIM',
-  'TIMELINE_WITH_BUSINESS_CLAIM',
   'MINIMUM_BUSINESS_CONTENT_MISSING',
 ])
 

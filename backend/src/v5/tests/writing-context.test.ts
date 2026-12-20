@@ -52,7 +52,11 @@ describe('source-linked context, not another personal achievement', () => {
     expect(check().issues.filter(i => i.severity === 'error')).toEqual([])
     const unsafe = structuredClone(input.resume)
     unsafe.evidenceAtoms.find(a => a.evidenceId === background.evidenceId)!.riskFlags = ['uncertain']
-    expect(check(unsafe).issues.some(i => i.code === 'BUSINESS_SCOPE_EVIDENCE_MISMATCH')).toBe(true)
+    const unsafeValidation = check(unsafe)
+    expect(unsafeValidation.issues).toContainEqual(expect.objectContaining({
+      code: 'BUSINESS_SCOPE_EVIDENCE_MISMATCH',
+      severity: 'warning',
+    }))
     output.entries[0].paragraphs.pop()
     expect(compile).toThrow()
     expect(input.plan.scopePlans.flatMap(s => s.selectedEvidenceIds)).not.toContain(background.evidenceId)

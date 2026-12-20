@@ -7,7 +7,7 @@ import {buildEntryWritingPlan, compileEntryWriting, entryWritingOutputSchema, en
 import {GAP_TEMPLATES, inspectEntrySkeleton, normalizeDetailTemplateElements, normalizeOptionalGapPunctuation, projectFactSegments, renderEntrySegments, segmentEvidenceIds, type DetailAssessment, type EntrySegment} from '@/v5/writing/entry-skeleton'
 import {SupportedWritingError} from '@/v5/writing/compiler'
 import {writeValidatedEntries} from '@/v5/writing/entry-correction'
-import {safeRecoveredEntry} from '@/v5/writing/detail-ledger'
+import {bindDetailFollowUpFocus, bindDetailTaskFocus, safeRecoveredEntry} from '@/v5/writing/detail-ledger'
 import {applyCompletionCommand, collectGaps, prepareResumeExport, serializeWithoutAllGapClauses} from '@/shared/resume-completion'
 
 function fixture() {
@@ -101,6 +101,19 @@ test('detail failures retain precise cause and paragraph/segment location withou
   expect(detail.sourceState).toBe('known')
 })
 
+test('follow-up references are limited to the job targets routed for this entry', () => {
+  const f = fixture(), detail = f.detail('follow-up', 'research_finding')
+  detail.targetFollowUpIds = ['foreign-requirement']
+  const segments: EntrySegment[] = [{kind: 'fact', text: f.source.verbatimText, evidenceIds: [f.source.evidenceId]},
+    {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind}]
+  const issues = inspectEntrySkeleton({coverage: f.written.coverage, requireDetails: true, detailAssessments: [detail],
+    paragraphs: [{segments, text: projectFactSegments(segments), evidenceIds: segmentEvidenceIds(segments)}],
+    facts: f.brief.facts, gapContextFacts: f.brief.gapContextFacts, targetTaskIds: [], targetInquiryIds: [],
+    atoms: f.input.resume.evidenceAtoms, business: true, scopeId: f.brief.scopeId, outputPath: f.brief.slot.outputPath})
+  expect(issues).toContainEqual(expect.objectContaining({code: 'WRITER_DETAIL_INVALID',
+    subcode: 'FOLLOW_UP_REFERENCE_INVALID', detailId: 'follow-up'}))
+})
+
 test('template-owned elements normalize without changing source judgments, answers or the input', () => {
   const f = fixture(), detail = {...f.detail('deliverable', 'design_deliverable'), element: 'responsibility' as const}
   f.written.detailAssessments = [detail]
@@ -162,7 +175,7 @@ test('an independently detectable fact failure is collected alongside a cloze fa
   }
 })
 
-test('a trusted entry set exposes skill duplication together with another entry cloze error', () => {
+test('skill duplication is advisory and does not mask a separate cloze failure', () => {
   const f = fixture(), detail = f.detail('unfinished', 'role_detail')
   f.written.detailAssessments = [detail]
   f.written.paragraphs[0].segments = [
@@ -180,8 +193,16 @@ test('a trusted entry set exposes skill duplication together with another entry 
     expect(error).toBeInstanceOf(SupportedWritingError)
     const codes = (error as SupportedWritingError).issues.map(issue => issue.code)
     expect(codes).toContain('WRITER_GAP_BOUNDARY_INVALID')
-    expect(codes).toContain('WRITER_SKILL_CASE_REPEATED')
+    expect(codes).not.toContain('WRITER_SKILL_CASE_REPEATED')
   }
+  f.written.detailAssessments = [f.detail('finished', 'role_detail')]
+  f.written.paragraphs[0].segments = [
+    {kind: 'fact', text: f.source.verbatimText.slice(0, -1), evidenceIds: [f.source.evidenceId]},
+    {kind: 'optional_gap_clause', detailId: 'finished', template: 'role_detail'},
+    {kind: 'fact', text: f.source.verbatimText.slice(-1), evidenceIds: [f.source.evidenceId]},
+  ]
+  const compiled = f.compile()
+  expect(compiled.writingIssues).toContainEqual(expect.objectContaining({code: 'WRITER_SKILL_CASE_REPEATED', severity: 'warning'}))
   expect(entryWritingOutputSchema.parse(f.output).entries).toHaveLength(f.output.entries.length)
 })
 
@@ -270,9 +291,12 @@ test('the current writer moves a complete misplaced blank to the unique admitted
   const gaps = collectGaps(result.completionDocument)
   expect(gaps).toHaveLength(2)
   expect(result.entryAudits.find(entry => entry.entryId === f.brief.entryId)?.detailAssessments)
-    .toEqual(f.written.detailAssessments!.map(detail => ({...detail, detailId: expect.any(String)})))
+    .toEqual(f.written.detailAssessments!.map(detail => {
+      const linked = bindDetailFollowUpFocus(f.brief, bindDetailTaskFocus(f.brief, detail))
+      return {...linked, targetFollowUpIds: linked.targetFollowUpIds ?? [], detailId: expect.any(String)}
+    }))
   const role = gaps.find(gap => gap.template === 'role_detail')!
-  expect(role.hint).toBe(f.gap.hint)
+  expect(role.hint).toContain(f.brief.targetTaskFocus![0].text)
   const filled = applyCompletionCommand(result.completionDocument, {type: 'fill', documentId: result.completionDocument.documentId,
     baseRevision: result.completionDocument.revision, gapId: role.gapId, value: '岗位访谈'})
   expect(filled.ok).toBe(true)
@@ -283,7 +307,7 @@ test('the current writer moves a complete misplaced blank to the unique admitted
   expect(result.artifact.markdown).toContain(f.other.text)
 })
 
-test.each(['ambiguous', 'context-only', 'missing-clause'] as const)('bounded recovery cannot discard a blank with unresolved placement: %s', async variant => {
+test.each(['ambiguous', 'context-only', 'missing-clause'] as const)('bounded recovery handles an unresolved optional blank: %s', async variant => {
   const f = misplacedGapFixture()
   if (variant === 'ambiguous') f.written.paragraphs.push(structuredClone(f.written.paragraphs[0]))
   if (variant === 'context-only') {
@@ -291,11 +315,18 @@ test.each(['ambiguous', 'context-only', 'missing-clause'] as const)('bounded rec
     f.detail.anchorEvidenceIds.push('background')
   }
   if (variant === 'missing-clause') f.written.paragraphs[1].segments.splice(1, 1)
-  await expect(writeValidatedEntries({plan: f.entryPlan, recoverEntry: safeRecoveredEntry, canCorrect: () => false,
+  const run = writeValidatedEntries({plan: f.entryPlan, recoverEntry: safeRecoveredEntry, canCorrect: () => false,
     write: async () => f.output,
     validate: candidate => compileEntryWriting({output: candidate, entryPlan: f.entryPlan, resume: f.input.resume, policy: f.input.policy}),
-  })).rejects.toMatchObject({issues: expect.arrayContaining([expect.objectContaining({code: 'WRITER_DETAIL_INVALID',
-    subcode: variant === 'missing-clause' ? 'DECISION_GAP_MISMATCH' : 'ANCHOR_NOT_RENDERED_IN_PARAGRAPH'})])})
+  })
+  if (variant === 'missing-clause') {
+    await expect(run).rejects.toMatchObject({issues: expect.arrayContaining([expect.objectContaining({code: 'WRITER_DETAIL_INVALID',
+      subcode: 'DECISION_GAP_MISMATCH'})])})
+  } else {
+    const recovered = await run
+    expect(collectGaps(recovered.result.completionDocument).map(gap => gap.template)).toEqual(['method'])
+    expect(recovered.result.artifact.markdown).toContain(f.source.verbatimText)
+  }
 })
 
 test('body evidence errors target only the original offending segment after paragraph compaction', async () => {
@@ -358,8 +389,10 @@ test.each(['entry-writing-v4', 'entry-writing-v6'] as const)('repeated context-o
   expect(recovered.result.artifact.markdown).toContain(f.source.verbatimText)
   expect(collectGaps(recovered.result.completionDocument)).toHaveLength(1)
   expect(serializeWithoutAllGapClauses(recovered.result.completionDocument)).toBe(recovered.result.artifact.markdown)
+  const expectedDetail = contractVersion === 'entry-writing-v6'
+    ? bindDetailFollowUpFocus(f.brief, bindDetailTaskFocus(f.brief, detail)) : detail
   expect(recovered.result.entryAudits.find(entry => entry.entryId === f.brief.entryId)!.detailAssessments)
-    .toEqual([{...detail, detailId: expect.any(String)}])
+    .toEqual([{...expectedDetail, ...(contractVersion === 'entry-writing-v6' ? {targetFollowUpIds: expectedDetail.targetFollowUpIds ?? []} : {}), detailId: expect.any(String)}])
   expect(f.brief.facts).toEqual(facts)
   expect(output).toEqual(original)
 })

@@ -3,7 +3,7 @@ import {createV5ResultFixture} from './fixtures'
 import {createTargetingFixture} from './targeting-fixtures'
 import {buildWritingPlan} from '@/v5/writing/plan'
 import {buildEntryWritingPlan, compileEntryWriting, ENTRY_WRITING_POLICY, type WrittenEntry} from '@/v5/writing/entries'
-import {buildDetailSeeds, inspectDetailLedger, safeRecoveredEntry} from '@/v5/writing/detail-ledger'
+import {bindDetailFollowUpFocus, bindDetailTaskFocus, buildDetailSeeds, inspectDetailLedger, safeRecoveredEntry, targetedGapHint} from '@/v5/writing/detail-ledger'
 import {writeValidatedEntries} from '@/v5/writing/entry-correction'
 import {normalizeOptionalGapPunctuation, projectFactSegments, segmentEvidenceIds} from '@/v5/writing/entry-skeleton'
 import {collectGaps, prepareResumeExport} from '@/shared/resume-completion'
@@ -25,6 +25,8 @@ function fixture(reason: string = ABSENCE_REASONS[0]) {
   const plan = buildEntryWritingPlan({...input, base: buildWritingPlan(input)})
   const entry = plan.entries.find(entry => entry.slot.kind === 'business_bullet')!
   entry.taskIds = ['task:research']
+  entry.targetTaskFocus = [{id: 'task:research', text: '拆解用户行为并制定产品方案', priority: 'core', relation: 'direct', evidenceIds: [source.evidenceId]}]
+  entry.targetInquiryFocus = []
   entry.detailSeeds = buildDetailSeeds(entry, input.resume.evidenceAtoms)
   const seed = entry.detailSeeds.find(seed => seed.detailKind === 'research_finding')!
   const written = safeRecoveredEntry(entry)
@@ -39,10 +41,19 @@ test.each([...ABSENCE_REASONS])('absence of a research answer is not by itself a
   expect(inspectDetailLedger(f).map(issue => issue.code)).toEqual(['WRITER_GAP_OMISSION_INVALID'])
 })
 
+test('a research omission cannot evade the relevance check by leaving targetTaskIds empty', () => {
+  const f = fixture()
+  f.written.detailAssessments![0].targetTaskIds = []
+  expect(inspectDetailLedger(f).some(issue => issue.code === 'WRITER_GAP_OMISSION_INVALID')).toBe(true)
+})
+
 test.each(['incomplete_context', 'no_related_task', 'known_answer', 'no_actual_practice'] as const)('the omission check does not impose blanks for %s', condition => {
   const f = fixture()
   if (condition === 'incomplete_context') f.entry.gapContextComplete = false
-  if (condition === 'no_related_task') f.written.detailAssessments![0].targetTaskIds = []
+  if (condition === 'no_related_task') {
+    f.written.detailAssessments![0].targetTaskIds = []
+    f.entry.targetTaskFocus![0].evidenceIds = ['unrelated-source']
+  }
   if (condition === 'known_answer') {f.written.detailAssessments![0].sourceState = 'known'; f.written.detailAssessments![0].answerEvidenceIds = [f.source.evidenceId]}
   if (condition === 'no_actual_practice') f.entry.facts.forEach(fact => {fact.text = '形成方案材料。'})
   expect(inspectDetailLedger(f).some(issue => issue.code === 'WRITER_GAP_OMISSION_INVALID')).toBe(false)
@@ -51,6 +62,78 @@ test.each(['incomplete_context', 'no_related_task', 'known_answer', 'no_actual_p
 test('a grounded low-relevance reason can still omit the candidate', () => {
   const f = fixture('来源未记录研究结论，但这项线下门店设施访谈与目标岗位推荐算法建模任务无关，补充设施偏好无法说明模型实践。')
   expect(inspectDetailLedger(f)).toEqual([])
+})
+
+test('the same missing research detail gets role-specific guidance only when its source is linked to that task', () => {
+  const product = fixture(), finance = fixture()
+  finance.entry.targetTaskFocus = [{id: 'task:research', text: '核验企业财务数据并识别经营风险', priority: 'core', relation: 'direct', evidenceIds: [finance.source.evidenceId]}]
+  const detail = product.written.detailAssessments![0]
+  const productHint = targetedGapHint(product.entry, detail, null, detail.anchorEvidenceIds)
+  const financeHint = targetedGapHint(finance.entry, detail, null, detail.anchorEvidenceIds)
+  expect(productHint).toContain('拆解用户行为并制定产品方案')
+  expect(financeHint).toContain('核验企业财务数据并识别经营风险')
+  expect(productHint).not.toBe(financeHint)
+  finance.entry.targetTaskFocus[0].evidenceIds = ['unrelated-source']
+  expect(targetedGapHint(finance.entry, detail, null, detail.anchorEvidenceIds)).toBeUndefined()
+})
+
+test('partial job-task links personalize the research question without presenting the practice as proof', () => {
+  const f = fixture()
+  f.entry.taskIds = []
+  f.entry.targetTaskFocus = [{id: 'task:research', text: '持续优化产品用户体验', priority: 'core', relation: 'partial',
+    evidenceIds: [f.source.evidenceId]}]
+  f.entry.targetInquiryFocus = [{id: 'task:research', kind: 'task', text: '持续优化产品用户体验', priority: 'core', relation: 'partial',
+    evidenceIds: [f.source.evidenceId]}]
+  const detail = {...f.written.detailAssessments![0], decision: 'supplement' as const}
+  const bound = bindDetailFollowUpFocus(f.entry, bindDetailTaskFocus(f.entry, detail))
+  const hint = targetedGapHint(f.entry, bound, null, detail.anchorEvidenceIds)
+  expect(bound.targetTaskIds).toEqual([])
+  expect(bound.targetFollowUpIds).toEqual(['task:research'])
+  expect(hint).toContain('持续优化产品用户体验')
+  expect(hint).toContain('实际联系及覆盖范围')
+  expect(hint).not.toContain('支撑“持续优化产品用户体验”')
+})
+
+test('entry-scoped inquiry targets produce a verifiable, role-specific hint without claiming match proof', () => {
+  const f = fixture()
+  f.entry.targetTaskFocus = []
+  f.entry.taskIds = []
+  f.entry.targetInquiryFocus = [{id: 'req:store-research', kind: 'requirement',
+    text: '深入调研运营指导、督导、区域负责人和店长', priority: 'core', relation: 'partial',
+    evidenceIds: ['related-evidence-in-same-entry']}]
+  const detail = {...f.written.detailAssessments![0], targetFollowUpIds: ['req:store-research']}
+  const hint = targetedGapHint(f.entry, detail, null, detail.anchorEvidenceIds)
+  expect(hint).toContain('实际研究发现')
+  expect(hint).toContain('深入调研运营指导、督导、区域负责人和店长')
+  expect(hint).toContain('实际联系及覆盖范围')
+  expect(hint).not.toContain('证明')
+})
+
+test('a detail cannot claim a target task that is linked to another source fact', () => {
+  const f = fixture()
+  f.written.detailAssessments![0].decision = 'supplement'
+  f.entry.targetTaskFocus![0].evidenceIds = ['unrelated-source']
+  expect(inspectDetailLedger(f).some(issue => issue.subcode === 'TASK_EVIDENCE_LINK_INVALID')).toBe(true)
+})
+
+test('a role-linked supplement must name at least one task matched to its anchor facts', () => {
+  const f = fixture()
+  f.written.detailAssessments![0].decision = 'supplement'
+  f.written.detailAssessments![0].targetTaskIds = []
+  expect(inspectDetailLedger(f).some(issue => issue.subcode === 'TASK_LINK_REQUIRED')).toBe(true)
+  const bound = bindDetailTaskFocus(f.entry, f.written.detailAssessments![0])
+  expect(bound.targetTaskIds).toEqual(['task:research'])
+  expect(inspectDetailLedger({...f, written: {...f.written, detailAssessments: [bound]}})
+    .some(issue => issue.subcode === 'TASK_LINK_REQUIRED')).toBe(false)
+})
+
+test('non-supplement assessments discard task references that do not match their evidence anchor', () => {
+  const f = fixture()
+  const detail = {...f.written.detailAssessments![0], decision: 'keep' as const,
+    targetTaskIds: ['unrelated-task'], targetFollowUpIds: ['unrelated-requirement']}
+  const normalized = bindDetailFollowUpFocus(f.entry, bindDetailTaskFocus(f.entry, detail))
+  expect(normalized.targetTaskIds).toEqual([])
+  expect(normalized.targetFollowUpIds).toEqual([])
 })
 
 test('a missing source answer cannot be relabeled as needing new research without source support', () => {
@@ -88,7 +171,8 @@ test('bounded correction turns the mistaken omission into a useful cloze without
   const gaps = collectGaps(result.result.completionDocument)
   expect(gaps).toHaveLength(1)
   expect(gaps[0].template).toBe('research_finding')
-  expect(gaps[0].hint).toContain('补一项')
+  expect(gaps[0].hint).toContain('研究发现')
+  expect(gaps[0].hint).toContain('拆解用户行为并制定产品方案')
   expect(result.result.artifact.markdown).toContain('367份')
   expect(result.result.artifact.markdown).not.toContain('待完善')
   const exported = prepareResumeExport(result.result.completionDocument)
@@ -108,5 +192,8 @@ test('exhausted omission assessment adds the justified finding blank while retai
   expect(segments.filter(segment => segment.kind === 'optional_gap_clause').map(segment => segment.detailId)).toEqual(['role-detail', f.seed.detailId])
   expect(recovered.detailAssessments![0].decision).toBe('supplement')
   expect(recovered.detailAssessments![0].sourceState).toBe('missing')
+  const findingGap = segments.find(segment => segment.kind === 'optional_gap_clause' && segment.template === 'research_finding')
+  expect(findingGap?.kind).toBe('optional_gap_clause')
+  if (findingGap?.kind === 'optional_gap_clause') expect(findingGap.hint).toContain('拆解用户行为并制定产品方案')
   expect(inspectDetailLedger({entry: f.entry, written: recovered})).toEqual([])
 })

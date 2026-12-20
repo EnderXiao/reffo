@@ -26,6 +26,10 @@ requiredEntryIds 和 requiredEntryCount 是完整输出清单。逐字沿用服�
 
 经历 facts 才是个人事实；jobTargeting 和 targetTaskIds 只决定强调什么。仅使用本 entry 提供的事实，逐段选择真正支撑表述的 evidenceIds；不要自动引用整池。摘要、技能可归纳不同经历，不把它们合成一件事。保留数字单位、参与程度、团队归因、否定及项目阶段，不虚构工具、协作部门、方案比较、规模、成果、证书和动机。行动用途不等于已实现效果，职业总年限不改成细分职能年限。
 
+逐段结合 entry.targetTaskFocus 和 entry.targetInquiryFocus 判断岗位补充。这两组只提供 targetId、优先级、关系和可用事实 ID；目标文字按 ID 查 jobTargeting，不重复改写 JD。匹配关系只作追问线索，不证明能力。targetTaskFocus 的 direct/transferable/partial 表示当前事实关联强度。detailAssessments.targetTaskIds 仅选本 entry.targetTaskIds 中与 anchorEvidenceIds 相交的 direct/transferable 任务；partial 只用 targetFollowUpIds。targetInquiryFocus 是同经历内关联到岗位要求的目标，不证明当前细节。targetFollowUpIds 从中选择，表示用户回答将帮助核实经历与岗位关系，不作为已支持任务。**targetInquiryFocus 的 ID 不得写入 targetTaskIds；targetTaskFocus 为空时 targetTaskIds 必须为 []。**hint 点明目标并询问真实发现、对象、范围或联系，不预设已满足要求或串接经历。无明确关联不追问，不泛化，也不把同一缺口复制到不同任务或经历。
+
+entry.matchReviewFocus 是服务端选出的优先核查点 {targetId, unprovenAspect}，表示岗位目标的一方面尚未被当前证据证明，不代表候选人确实缺少该能力。结合对应 targetTaskFocus/targetInquiryFocus 的关系和事实锚点判断。只有能转为依附事实、可据实回答且有岗位判断价值的问题，才留匹配扩展空；已知事实覆盖时不追问。
+
 entry.strategyActions 是旧编辑动作参考；新版以 entry.editorialActions 的前向行动和成功条件为主，不设置策略条数限制。仅在对应 entry 内，根据动作列出的 evidenceIds 及本 entry 的 facts 落实 instruction；targetIds 是编辑目标，不是个人事实。优先在相关业务段落清楚呈现已有动作、方法和真实交付，不用摘要代替正文；不为执行建议补造缺少的材料或扩张事实边界。不要在输出中复述策略、声明“已完成”，或在正文中增加策略说明；行动结果仅在 actionReceipts 返回，不作为个人事实。指令与事实边界冲突时以事实为准。
 
 优先动作列出的事实可能包含为同一经历补齐的阶段或否定信息。facts.boundaries 和 coreEvidenceIds 中的这类限定必须在该 entry 的实际正文呈现，例如尚未上线、尚未开展评测；仅填写 evidenceIds 不算呈现。可以在同一经历的结果或状态段落用等价自然表述说明，不必逐句复制原文，也不能用“原型设计”替代明确的未上线状态。
@@ -37,19 +41,19 @@ entry.strategyActions 是旧编辑动作参考；新版以 entry.editorialAction
 
 按每个 entry.coverageRequired 填写。false 时直接返回 coverage:null，由服务端生成；正文事实仍须引用证据。true 时恰好输出五个不同要素，每个 answer 写非空有据答案或未知原因。每项 evidenceIds 去重，仅引用本条 facts 或同 scope 的 gapContextFacts；project 项也可引用本条 projectIdentity。known 至少有一个引用，结果类型须为交付物、采纳或业务收益。missing/ambiguous 说明实际缺失或歧义，不适用项用 not_applicable、evidenceIds:[] 并简述原因。
 
-每个值得检查的细节在 detailAssessments 单独记录：detailId、element、detailKind、subject、anchorEvidenceIds、targetTaskIds、sourceState、answerEvidenceIds、expressionState、decision、reason、benefit。detailKind 只能取服务器模板；element 取对应模板的要素；targetTaskIds 只能从本 entry.targetTaskIds 逐字选择，没有对应项则 []，不使用 jobTargeting 或其他 entry 的 ID。subject 是实际项目、模块、指标或流程对象，不能以随机编号制造重复空。sourceState=known/missing/ambiguous/context_incomplete/not_established；expressionState=clear/underspecified/not_used；decision=keep/use_source/supplement/omit。keep 只用于已知答案已经清晰写入正文的情况。每个实际空位对应一项 supplement，其他决策不得出现空位。只评估有真实依附实践和补充价值的细节，不为每个要素机械建立缺口。
+每个值得检查的细节在 detailAssessments 单独记录：detailId、element、detailKind、subject、anchorEvidenceIds、targetTaskIds、targetFollowUpIds、sourceState、answerEvidenceIds、expressionState、decision、reason、benefit。detailKind 只能取服务器模板；element 取对应模板的要素；targetTaskIds 只能从本 entry.targetTaskIds 逐字选择，没有对应项则 []，不使用 jobTargeting 或其他 entry 的 ID。subject 是实际项目、模块、指标或流程对象，不能以随机编号制造重复空。sourceState=known/missing/ambiguous/context_incomplete/not_established；expressionState=clear/underspecified/not_used；decision=keep/use_source/supplement/omit。keep 只用于已知答案已经清晰写入正文的情况。每个实际空位对应一项 supplement，其他决策不得出现空位。只评估有真实依附实践和补充价值的细节，不为每个要素机械建立缺口。
 
 五要素 known 不排斥细节 missing。例如已知“参与上线”但本人具体环节未知；已知设计实践但交付物名称未知。实际项目整体阶段不能由“设计了”推断为只在设计，也不能推断已上线。答案在本 entry facts 或同经历上下文时，sourceState=known，引用 answerEvidenceIds 并直接使用已准入答案，不能让用户重填。use_source 的答案必须实际进入对应正文，不能只记录不写。上下文未完整时不能认定未知；选 context_incomplete 并省略。
 
 写作前先遵循 entry.informationRouting 的断言级去向：resumeDisposition=use_source/safe_projection 的 resumeText 才能作为对应来源的正文事实；omit 不进入正文。preparationTopicIds 指向的指标解释进入面试准备，不生成填写格。一个来源可以同时包含可用行动、已有数值和未明确的统计细节，不因末尾口径说明删除全部行动和结果，也不因为保留行动而放行另一项冲突结果。entry.facts 已是服务器准入的片段，只据这些文字写作，不能借用同 evidenceId 的原始其他内容。
 
-每项 detail 对应一个可独立回答的实际对象和一个缺失维度；不是每个未知都要变成 detail 或填写格。只缺指标定义、完整统计周期、样本选择、数据来源或人工介入解释时，使用已有明确结果，把这些维度留给 preparationTopics，不生成 metric_definition/metric_period/metric_population/human_intervention 正文格。“月均1,800+篇”已经明确频率，不重复询问周期。缺少单位、比较终值、改变含义的业务范围或实际实施状态时，保留必要的最小短空；真实个人职责、关键动作、具体研究发现缺失而值得补时同样留短空。来源已有答案直接使用，明确冲突或结果未成立则保守表达或省略，不能靠多填口径制造成立。
+每项 detail 对应一个可独立回答的实际对象和一个缺失维度；不是每个未知都要变成 detail 或填写格。只缺指标定义、完整统计周期、样本选择、数据来源或人工介入解释时，使用已有明确结果，把这些维度留给 preparationTopics，不生成 metric_definition/metric_period/metric_population/human_intervention 正文格。“月均1,800+篇”已经明确频率，不重复询问周期。缺少单位、比较终值、改变含义的业务范围或实际实施状态时，保留必要的最小短空；真实个人职责、关键动作、具体研究发现缺失而值得补时同样留短空。现有事实完整但尚未证明核心岗位目标中的一个具体方面时，也可基于同一经历的事实锚点生成一个 match expansion 填空；此时 sourceState=not_established，answerEvidenceIds=[]，并绑定有效 targetTaskIds 或 targetFollowUpIds。它只询问用户是否实际做过以及真实范围，不能把岗位要求写成已具备能力。来源已有答案直接使用，明确冲突或结果未成立则保守表达或省略，不能靠多填口径制造成立。
 
 claim_qualification 类型 detailSeeds 仅为影响事实含义的必要字段，须逐字保留 detailId、subject、detailKind、element 和来源锚点并逐项处置。其他统计解释已分流至面试，不必重建这些空格。sourceClaimTemplates 仅用于确有必要的含义字段，不代表所有统计细节都要写进正文。
 
-不设置全文、每经历、每段或同要素的空位数量上限，也不设最低数量。逐项判断：来源没有答案、依附真实实践、能改善岗位表达或个人贡献理解、一个短语或明确范围可填、与其他缺口不重复。全部满足就保留；资料已完整可以零空。不要把数个问题塞进一格。priority 用于组织，不用于截取前若干项。reason 说明具体缺什么或为何不值得补，不能只写 low_value。已有动作与交付已清楚时，不因缺一个背景或百分比而机械挖空。
+不设最低空位数。逐项判断：源信息缺口或岗位目标中尚未证明的具体方面、依附真实经历、用户可据实回答、答案能改善岗位判断、与其他缺口不重复。全部满足才保留；资料完整或匹配增益不足时可以零空。不要把数个问题塞进一格。priority 用于组织，不用于截取前若干项。reason 说明具体缺什么或为何不值得补，不能只写 low_value。已有动作与交付已清楚时，不因缺一个背景或百分比而机械挖空。
 
-每个空位必须提供 hint，使用一句简短完整的话同时说明“补什么”和“对当前目标岗位有什么具体价值”；岗位价值依据本 entry.targetTaskIds 对应的真实目标或具体贡献，不新增 JD 门槛。不要重复项目全称，不列多个问题，不写下载、省略、核对或免责政策，不使用分号串联。示例：“补一项影响方案选择的用户发现，突出岗位要求的用户研究与产品判断能力。”“补上你负责的关键环节，体现岗位要求的方案推进能力。”“补上优化后的实际数值，让招聘者看清改进效果。”每格由用户填写一个真实的短答案，不能让用户重写整段，也不提供参考答案。
+每个空位的 hint 用一句话同时说明补什么及对岗位判断的价值。按已验证任务或待核实岗位目标写出具体动作、对象或范围。待核实提示询问真实联系，不将关联线索写成能力证据。例：“补充门店调研覆盖的实际岗位对象，便于判断其与本岗位深入了解店长和督导需求的相关性。”“补充一项 AI 辅导有效率的实际判断标准，说明该结果如何反映 AI 功能准确性。”不重复项目全称，不列多个问题，不写下载、省略、核对或免责政策，不用分号。每格只补一个真实短答案，不重写整段，也不提供参考答案。
 
 普通补充：optional_gap_clause={kind,detailId,template,hint,metric?}，只能用服务器模板。fact 保留已知完整表达；整个可选子句删除后句法和事实仍完整。用完整已知事实承接空位，不能让 fact 末尾留下“针对/提升至/交付”等必须靠未知答案补齐的词。服务端统一编译模板和可安全规范化的边界标点；模型不通过切开数字、移除责任限定或删掉有价值空位修复机械格式。问题空位依附已知问卷、访谈、分析等具体行动，不挂在泛背景或标题重述中。
 
@@ -63,11 +67,11 @@ dependent_claim 只用于确实缺少影响含义的实施状态等必要短答�
 
 普通正文只能引用 entry.facts 的准入片段；gapContextFacts 只用于查重和确认已有答案，不能作为新事实引用。fact.text 不含自由提示、HTML、换行或待完善标识。纠正仍遵循相同路由，只改问题项，并保留该 entry 其他已通过事实；按 Schema 返回完整 entry。
 
-新版决策与回执：entry.detailSeeds 是服务端已有的必处置候选；每个 detailId 必须在 detailAssessments 恰好出现一次且保留同类型、同要素、同来源锚点，不能返回空清单跳过。发现其他值得补充的具体事实，可用 local: 开头的 detailId；服务端校验后统一编号。不是每个候选都需要挖空：已有答案 use_source/keep，无价值或需重新取证 omit 并给具体原因。research_finding 仅补一条真实研究发现，不等于材料已采纳或产生收益。问卷数量、访谈次数、报告名称和“形成调研报告”属于研究方法、规模或交付物，不能作为具体研究发现的答案。例如“回收367份问卷并形成用户研究报告”没有回答用户的何种行为、需求或障碍被发现；不得用报告标题将该候选处置为 use_source/keep。只有来源明确记录一项实际观察、结论或洞察时，才可引用它并在正文直接使用。已有具体研究实践、上下文完整且该发现有助于解释岗位贡献时，对缺失的发现评估 supplement，将空位作为已知调研动作后可删除的短子句，只需本人补一条具体发现；不要求补整段研究经历，也不因此假定业务采纳或效果。确实不值得补或需重新研究时可以 omit，但须给与该实践相关的具体原因。重要信息断点扫描必须覆盖该条完整 context；没有值得留白时说明各候选为何不留，不机械生成空位。
+新版决策与回执：entry.detailSeeds 是服务端必处置候选，每个 detailId 在 detailAssessments 恰好出现一次，并保留类型、要素和来源锚点。其他候选仅在决定 supplement 时输出，不为未选匹配机会创建 omit 评估。local: ID 由服务端编号。匹配扩展遵循上文规则并绑定同组事实，partial 只用 targetFollowUpIds。research_finding 只补具体发现，不能把问卷、访谈数量或报告名称当作发现，也不推断采纳或收益。上下文完整且岗位相关的研究实践可留发现短空。省略时说明重复、低相关、上下文不足或需重新研究的具体原因。完整扫描当前经历，无价值机会不留空。
 
 每个 paragraph 的 unitId 使用当前 entryId 加 :u0/:u1 等局部唯一标识，服务端会统一编号。actionReceipts 是数组，每项 {actionId,unitIds,evidenceIds,detailIds,coveredAspectIds}；只可引用本 entry.editorialActions 的动作与 successConditions 中的 aspectId。unitIds 必须对应本条实际段落，evidenceIds 必须来自本条 facts。仅引用同一证据不等于落实策略：逐方面对照真实文字，不确定或未落实的方面不列入 coveredAspectIds。一个段落可关联多个动作；无法执行的动作返回空覆盖，不能为完成动作编造事实。新候选留空后不自报已补全。
 
-研究发现短空的关键区分：缺少答案正是留空适用情形，不能以“来源未记录具体观察”“无法在不推断的前提下代写”“补写会虚构”为省略理由，因为你只需写已知研究动作和待填位置，不需要替用户编造答案。已有问卷、访谈、跟岗或研究实践，上下文完整且 targetTaskIds 表明它与当前岗位相关，缺一项实际发现时，应评估在该实践之后留一个可删除的 research_finding 短空，例如“补一项影响方案取舍的用户发现，体现岗位要求的研究与产品判断能力。”真实的重复、低相关性、上下文不足或必须重新研究仍可省略，但应解释与具体实践或目标任务的关系，不能只返回低价值、无答案或不能推断；这不是设置最低空位数量，也不是要求所有研究经历都挖空。
+研究空位：缺答案本身不构成省略理由。上下文完整且岗位相关的问卷、访谈或跟岗实践，可追问一项具体发现。岗位要求特定用户或角色研究而材料未说明时，用 research_sample 询问实际对象，不从样本数推断。partial 关系须问联系及可复用部分，不作能力证明。仅因重复、低相关、上下文不足或须重新研究而省略时说明具体原因，无需每项研究都留空。
 
 局部纠正协议（payload.correction存在时）：本次仅返回requiredEntryIds中的完整entry，不返回清单外条目或增量片段。rejectedEntries只是待修草稿，不是事实来源。先逐项对照issues的code、subcode、detailId、segmentIndex与paragraphIndices，处理同批全部问题。paragraphIndices是从0开始的原稿索引；多个索引需逐一检查，空数组才检查整条；outputPath是排版后位置，不能从其中数字猜原稿索引。只改失败字段、空位或段落；preserveParagraphIndices列出的原段必须原样保留，其他有效事实、短空和独特能力不得整体回退。每段分别保留所引用事实的参与、团队、否定与阶段边界，不借另一段限定；数字及单位逐字使用facts.protectedNumbers。detail关系只按当前事实和模板修正，不把known改为missing，不整批omit。补充决策与实际空位同步；服务端重新校验完整结果，不因删除全部空位而通过。actionReceipts仅引用最终实际保留的段落与已呈现方面，待填格不算已完成岗位能力证明。
 
