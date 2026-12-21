@@ -342,7 +342,12 @@ export function buildDetailSeeds(entry: EntryBrief, atoms: readonly EvidenceAtom
   const researchPractice = entry.facts.map(fact => ({fact, atom: atoms.find(atom => atom.evidenceId === fact.evidenceId)}))
     .filter(({fact, atom}) => /用户研究|用户调研|门店调研|问卷|访谈|行为分析|用户共创/u.test(`${fact.text} ${atom?.verbatimText ?? ''}`))
     .flatMap(({atom}) => atom ? [atom] : [])
-  const researchAnchors = entry.section === 'research' ? practice : researchPractice
+  const relatedEvidenceIds = new Set([
+    ...(entry.targetTaskFocus ?? []).filter(target => ['core', 'supporting'].includes(target.priority)).flatMap(target => target.evidenceIds),
+    ...(entry.targetInquiryFocus ?? []).filter(target => ['core', 'supporting'].includes(target.priority)).flatMap(target => target.evidenceIds),
+  ])
+  const researchAnchors = (entry.section === 'research' ? practice : researchPractice)
+    .filter(atom => relatedEvidenceIds.has(atom.evidenceId))
   if (researchAnchors.length) seeds.push({detailId: `detail:${digest([entry.scopeId, 'research_finding'])}`,
     subjectKind: 'experience_detail', subject: entry.projectIdentity?.text ?? '本项研究', detailKind: 'research_finding', element: 'result',
     anchorEvidenceIds: researchAnchors.map(atom => atom.evidenceId), contextCompleteness: entry.gapContextComplete ? 'complete' : 'incomplete',

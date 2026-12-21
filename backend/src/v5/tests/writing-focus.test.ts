@@ -129,6 +129,29 @@ describe('writing focus planning', () => {
     expect([...selected.scopeIds]).toEqual(['research'])
   })
 
+  test('prioritizes distinct store operations practice alongside target management', () => {
+    const f = createTargetingFixture(), base = buildWritingFocus(f)[0]
+    const taskSystem = {...f.business, evidenceId: 'task_system', sourceScopeId: 'task_system',
+      verbatimText: '针对多渠道指令分散、任务回收困难及配置复杂的问题，完善任务配置、下发、执行、回执与考核流程，推动任务模板、多动作配置和执行力数据追踪。'}
+    const taskResults = {...f.business, evidenceId: 'task_results', sourceScopeId: 'task_system', claimType: 'result' as const,
+      verbatimText: '系统支持90+任务类型、触达4万+员工，门店OA替代率62.51%，考核任务按时完成率由63.02%提升至88%。'}
+    const goalSystem = {...f.business, evidenceId: 'goal_system', sourceScopeId: 'goal_system',
+      verbatimText: '扩展占比型目标、营销额挑战目标和多组织层级，适配共享员工，优化目标分配并增加店长、片区主任提醒；门店与员工目标下发及时率分别达到90.7%和68.4%。'}
+    const generic = {...f.business, evidenceId: 'generic_project', sourceScopeId: 'generic_project',
+      verbatimText: '参与产品方案讨论并协同完成项目。'}
+    expect(sourcePracticeFacets(taskSystem)).toContain('task_operations')
+    expect(sourcePracticeFacets(taskResults)).toContain('store_operations_metrics')
+    expect(sourcePracticeFacets(goalSystem)).toContain('goal_management')
+    expect(sourcePracticeFacets(goalSystem)).toContain('store_operations_metrics')
+    const focus = [taskSystem, taskResults, goalSystem, generic].map(atom => ({...base, focusId: atom.evidenceId,
+      targetId: `job:task:${atom.evidenceId}`, evidenceIds: [atom.evidenceId], coverageKey: atom.evidenceId}))
+    const selected = selectWritingProjectScopes({scopes: new Map([
+      ['task_system', [taskSystem, taskResults]], ['goal_system', [goalSystem]], ['generic_project', [generic]],
+    ]), focus, retainedWorkEvidenceIds: [], limit: 2, softTarget: 2,
+      compareAtoms: (a, b) => a.sourceSpan.start - b.sourceSpan.start})
+    expect([...selected.scopeIds].sort()).toEqual(['goal_system', 'task_system'])
+  })
+
   test('validates focus references instead of allowing unproven requirements to certify a pillar', () => {
     const fixture = createTargetingFixture(), match = projectLegacyMatch(fixture.fit, fixture.targets, fixture.resume, fixture.job)
     const strategy = buildAdaptiveStrategy({...fixture, match})

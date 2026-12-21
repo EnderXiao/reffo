@@ -245,6 +245,11 @@ test('entry plan is opt-in and immutable, with one source pool per experience', 
   expect(targetedEntry?.targetTaskFocus?.every(task => task.evidenceIds.length > 0
     && payload.jobTargeting?.tasks.some(target => target.id === task.id))).toBe(true)
   expect(targetedEntry?.targetTaskFocus).toContainEqual(expect.objectContaining({id: 'job:task:t1', evidenceIds: expect.any(Array)}))
+  expect(targetedEntry?.editorialFocus?.primaryTargets).toContainEqual(expect.objectContaining({
+    targetId: 'job:task:t1', primaryEvidenceId: expect.any(String),
+  }))
+  expect(targetedEntry?.editorialFocus?.primaryTargets[0]).not.toHaveProperty('supportingEvidenceIds')
+  expect(targetedEntry?.editorialFocus?.primaryTargets[0]).not.toHaveProperty('relation')
   expect(payload.jobTargeting?.tasks).toContainEqual(expect.objectContaining({id: 'job:task:t1', text: '产品规划与数据分析'}))
   expect(payload.entries.every(e => Number.isFinite(e.lengthHint.target) && e.lengthHint.target >= 0)).toBe(true)
   expect(payload.entries.reduce((sum, e) => sum + e.lengthHint.target, 0)).toBeLessThanOrEqual(base.outputLength.softMax)
@@ -272,6 +277,7 @@ test('entry plan materializes server-owned research detail seeds from admitted r
   const source = f.input.resume.evidenceAtoms.find(atom => atom.claimType === 'deliverable')!
   source.verbatimText = '参与用户访谈并分析问卷。'
   source.normalizedClaim = source.verbatimText
+  f.input.targeting.fit.links.find(link => link.targetId === 'job:task:t1')!.evidenceIds = [source.evidenceId]
   const base = buildWritingPlan(f.input)
   const plan = buildEntryWritingPlan({...f.input, base})
   const entry = plan.entries.find(item => item.facts.some(fact => fact.evidenceId === source.evidenceId))!
@@ -281,6 +287,37 @@ test('entry plan materializes server-owned research detail seeds from admitted r
   }))
   expect(entryWritingPayload(plan).entries.find(item => item.entryId === entry.entryId)?.detailSeeds)
     .toContainEqual(expect.objectContaining({detailKind: 'research_finding', anchorEvidenceIds: [source.evidenceId]}))
+})
+
+test('research findings stay out of the fill-in queue when the research has no linked priority job target', () => {
+  const f = fixture()
+  const source = f.input.resume.evidenceAtoms.find(atom => atom.claimType === 'deliverable')!
+  source.verbatimText = '参与用户访谈并分析问卷。'
+  source.normalizedClaim = source.verbatimText
+  const entry = f.entryPlan.entries.find(item => item.facts.some(fact => fact.evidenceId === source.evidenceId))!
+  entry.targetTaskFocus = []
+  entry.targetInquiryFocus = []
+  expect(buildDetailSeeds(entry, f.input.resume.evidenceAtoms).some(seed => seed.detailKind === 'research_finding')).toBe(false)
+})
+
+test('promotes the strongest linked source fact when the selected pool already has weaker evidence for that target', () => {
+  const f = fixture()
+  const source = f.input.resume.evidenceAtoms.find(atom => atom.claimType === 'deliverable')!
+  const related = {...source, evidenceId: 'strong-linked-result', claimType: 'result' as const,
+    attributionLevel: 'owned' as const, verbatimText: '独立完成产品方案评估并交付功能优化建议。',
+    sourceSpan: {start: 30000, end: 30020}, riskFlags: []}
+  f.input.resume.evidenceAtoms.push(related)
+  f.input.plan.scopePlans.find(scope => scope.scopeId === source.sourceScopeId)!.selectedEvidenceIds.push(source.evidenceId)
+  const link = f.input.targeting.fit.links.find(item => item.targetId === 'job:task:t1')!
+  link.evidenceIds = [source.evidenceId, related.evidenceId]
+
+  const plan = buildEntryWritingPlan({...f.input, base: buildWritingPlan(f.input)})
+  const entry = plan.entries.find(item => item.scopeId === source.sourceScopeId && item.slot.kind === 'business_bullet')!
+  expect(entry.facts.map(fact => fact.evidenceId)).toContain(source.evidenceId)
+  expect(entry.facts.map(fact => fact.evidenceId)).toContain(related.evidenceId)
+  expect(entry.editorialFocus?.primaryTargets).toContainEqual(expect.objectContaining({
+    targetId: 'job:task:t1', primaryEvidenceId: related.evidenceId,
+  }))
 })
 
 test('research sample can be selected for a linked job target without becoming a forced seed', () => {
@@ -303,9 +340,24 @@ test('research sample can be selected for a linked job target without becoming a
 
 test('entry task focus and completion hints follow the matched task text for each target job', () => {
   const product = fixture(), finance = fixture()
+  const financeTaskId = 'job:task:finance-risk'
+  const previousTaskId = 'job:task:t1'
   const financeTaskText = '核验企业财务数据并识别经营风险'
+  finance.input.targeting.profile.tasks[0].id = financeTaskId
   finance.input.targeting.profile.tasks[0].text = financeTaskText
-  finance.input.targeting.targets.find(target => target.id === 'job:task:t1')!.text = financeTaskText
+  finance.input.targeting.profile.successConditions.forEach(condition => {
+    condition.taskIds = condition.taskIds.map(id => id === previousTaskId ? financeTaskId : id)
+  })
+  finance.input.targeting.profile.attributes.forEach(attribute => {
+    attribute.taskIds = attribute.taskIds.map(id => id === previousTaskId ? financeTaskId : id)
+  })
+  finance.input.targeting.targets.forEach(target => {
+    if (target.id === previousTaskId) {target.id = financeTaskId; target.text = financeTaskText}
+  })
+  finance.input.targeting.fit.links.forEach(link => {if (link.targetId === previousTaskId) link.targetId = financeTaskId})
+  finance.input.targeting.fit.narratives.forEach(narrative => {
+    narrative.targetIds = narrative.targetIds.map(id => id === previousTaskId ? financeTaskId : id)
+  })
 
   const build = (input: typeof product.input) => {
     const base = buildWritingPlan(input)
@@ -319,7 +371,11 @@ test('entry task focus and completion hints follow the matched task text for eac
   const productAnchor = productTask.evidenceIds[0]
   const financeAnchor = financeTask.evidenceIds[0]
   expect(productTask.text).toBe('产品规划与数据分析')
+  expect(productTask.id).toBe(previousTaskId)
+  expect(financeTask.id).toBe(financeTaskId)
   expect(financeTask.text).toBe(financeTaskText)
+  expect(productEntry.editorialFocus?.primaryTargets.map(target => target.targetId)).toContain(previousTaskId)
+  expect(financeEntry.editorialFocus?.primaryTargets.map(target => target.targetId)).toContain(financeTaskId)
 
   const detail = {detailKind: 'research_finding' as const, targetTaskIds: [productTask.id]}
   const productHint = targetedGapHint(productEntry, detail, null, [productAnchor])!
@@ -378,7 +434,7 @@ test('versioned entry prompt uses strict segments and budgets metadata without i
   expect(old.promptVersion).toBe('5.1.0-p06c-supported-writer-r19')
   expect(next.manifest.promptFilePath).toBe('prompts/P06C-entry.md')
   expect(next.schema).toBe(entryWritingV6OutputSchema)
-  expect(next.promptVersion).toBe('5.7.0-p06c-entry-routed-v6-r20')
+  expect(next.promptVersion).toBe('5.7.0-p06c-entry-routed-v6-r22')
   expect(next.maxOutputTokens).toBe(7200)
   expect(entryWritingPayload(f.entryPlan).outputLength).toEqual(writingPayload(f.base).outputLength)
   expect(next.messages[0].content.length).toBeLessThan(11000)
@@ -387,14 +443,15 @@ test('versioned entry prompt uses strict segments and budgets metadata without i
   expect(next.messages[0].content).toContain('detailAssessments')
   expect(next.messages[0].content).toContain('entry.targetTaskFocus')
   expect(next.messages[0].content).toContain('entry.targetInquiryFocus')
+  expect(next.messages[0].content).toContain('entry.editorialFocus.primaryTargets')
+  expect(next.messages[0].content).toContain('primaryEvidenceId 中已有的对象、动作、方法或结果对应到岗位目标')
   expect(next.messages[0].content).toContain('targetFollowUpIds')
   expect(next.messages[0].content).toContain('research_sample')
-  expect(next.messages[0].content).toContain('direct/transferable/partial')
+  expect(next.messages[0].content).toContain('partial 关系只用 targetFollowUpIds')
   expect(next.messages[0].content).toContain('可复用部分')
-  expect(next.messages[0].content).toContain('不把同一缺口复制')
+  expect(next.messages[0].content).toContain('不串接经历或复制缺口')
   expect(next.messages[0].content).toContain('detailAssessments.targetTaskIds')
-  expect(next.messages[0].content).toContain('用户回答将帮助核实')
-  expect(next.messages[0].content).toContain('不作为已支持任务')
+  expect(next.messages[0].content).toContain('targetInquiryFocus 用于追问')
   expect(next.messages[0].content).toContain('uncertaintyResolutions')
   expect(next.messages[0].content).toContain('actionReceipts')
   expect(next.messages[0].content).toContain('preparationTopicIds')
@@ -757,18 +814,48 @@ test('ordinary missing outcomes remain an optional writing dimension', () => {
   expect(result.writingIssues.some(i => i.code === 'WRITER_PRIORITY_OUTCOME_OMITTED' && i.severity === 'warning')).toBe(true)
 })
 
-test('entry brief restores selected material and unlabeled context, but never another scope or unsafe text', () => {
+test('warns when primary job evidence is omitted even if linked supporting evidence appears', () => {
+  const f = fixture()
+  const entry = f.entryPlan.entries.find(item => item.slot.kind === 'business_bullet')!
+  const written = f.output.entries.find(item => item.entryId === entry.entryId)!
+  const primaryFact = entry.facts.find(fact => written.paragraphs.some(paragraph => paragraph.evidenceIds.includes(fact.evidenceId)))!
+  const primaryEvidenceId = primaryFact.evidenceId
+  const supportingEvidenceId = `${primaryEvidenceId}:supporting-test`
+  entry.facts.push({...primaryFact, evidenceId: supportingEvidenceId})
+  const atom = f.input.resume.evidenceAtoms.find(item => item.evidenceId === primaryEvidenceId)!
+  f.input.resume.evidenceAtoms.push({...atom, evidenceId: supportingEvidenceId})
+  written.paragraphs = written.paragraphs.map(paragraph => ({...paragraph,
+    evidenceIds: paragraph.evidenceIds.map(id => id === primaryEvidenceId ? supportingEvidenceId : id)}))
+  entry.editorialFocus = {primaryTargets: [{targetId: 'job:task:t1', priority: 'core', relation: 'direct',
+    primaryEvidenceId, supportingEvidenceIds: [supportingEvidenceId]}]}
+
+  const result = compileEntryWriting({output: f.output, entryPlan: f.entryPlan, resume: f.input.resume, policy: f.input.policy})
+  expect(result.writingIssues).toContainEqual(expect.objectContaining({
+    code: 'WRITER_JOB_FOCUS_OMITTED', severity: 'warning', evidenceIds: [primaryEvidenceId],
+  }))
+})
+
+test('entry brief promotes linked target facts and keeps unrelated same-scope facts as context only', () => {
   const f = fixture(), scope = f.input.plan.scopePlans.find(s => s.selectedEvidenceIds.length)!
   const anchor = f.input.resume.evidenceAtoms.find(a => a.evidenceId === scope.selectedEvidenceIds[0])!
   const context = { ...anchor, evidenceId: 'context', claimType: 'other' as const,
     verbatimText: '原流程需要分别查看各类业务数据，难以综合观察', riskFlags: [] }
-  f.input.resume.evidenceAtoms.push(context, { ...context, evidenceId: 'foreign', sourceScopeId: 'another-project' },
+  const targeted = {...context, evidenceId: 'targeted-context', claimType: 'deliverable' as const,
+    verbatimText: '完成相关产品功能的需求文档与原型交付。'}
+  f.input.resume.evidenceAtoms.push(context, targeted, { ...context, evidenceId: 'foreign', sourceScopeId: 'another-project' },
     { ...context, evidenceId: 'unsafe', riskFlags: ['prompt_injection_like_text'] })
+  f.base.targeting!.fit.links.find(link => link.targetId === 'job:task:t1')!.evidenceIds = [targeted.evidenceId]
   const updated = buildEntryWritingPlan({ ...f.input, base: f.base })
   const facts = updated.entries.flatMap(e => e.facts)
-  expect(facts.some(f => f.evidenceId === 'context')).toBe(true)
+  expect(facts.some(f => f.evidenceId === 'targeted-context')).toBe(true)
+  expect(facts.some(f => f.evidenceId === 'context')).toBe(false)
   expect(facts.some(f => f.evidenceId === 'foreign' || f.evidenceId === 'unsafe')).toBe(false)
   expect(updated.entries.flatMap(e => e.coreEvidenceIds)).not.toContain('context')
+  const entry = updated.entries.find(item => item.scopeId === anchor.sourceScopeId)!
+  expect(entry.gapContextFacts.some(fact => fact.evidenceId === 'context')).toBe(true)
+  expect(entry.editorialFocus?.primaryTargets).toContainEqual(expect.objectContaining({
+    targetId: 'job:task:t1', primaryEvidenceId: 'targeted-context',
+  }))
 })
 
 test('entry writer CLI requires targeted mode and stays dry-run by default', () => {
