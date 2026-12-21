@@ -37,6 +37,20 @@ import { detailAssessmentSchema, uncertaintyResolutionSchema, entryCoverageSchem
 
 export const ENTRY_WRITING_POLICY = 'entry-writing-v6' as const
 export const SKELETON_POLICY_VERSION = 'five-element-cloze-v4' as const
+const ENTRY_FOCUS_TARGET_LIMIT = 2
+const ENTRY_FOCUS_CANDIDATE_LIMIT = 2
+const ENTRY_FOCUS_PRIORITY = {core: 0, supporting: 1, optional: 2, unclear: 3} as const
+const ENTRY_FOCUS_RELATION = {direct: 0, transferable: 1, partial: 2} as const
+
+export interface EntryEditorialFocus {
+  primaryTargets: Array<{
+    targetId: string
+    priority: 'core' | 'supporting'
+    relation: 'direct' | 'transferable' | 'partial'
+    primaryEvidenceId: string
+    supportingEvidenceIds: string[]
+  }>
+}
 
 /** A delivery snapshot is compiled from this exact fact text before final validation. */
 export function assertEntryDeliveryProjection(
@@ -268,6 +282,7 @@ export interface EntryBrief {
   targetTaskFocus?: Array<{id: string; text: string; priority: 'core' | 'supporting' | 'optional' | 'unclear';
     relation: 'direct' | 'transferable' | 'partial'; evidenceIds: string[]; unprovenAspect?: string}>
   targetInquiryFocus?: ReturnType<typeof buildEntryInquiryFocus>
+  editorialFocus?: EntryEditorialFocus
   projectIdentity?: {text: string; evidenceIds: string[]}
   strategyActions?: EntryStrategyAction[]
   detailSeeds?: DetailSeed[]
@@ -426,6 +441,7 @@ export function buildEntryWritingPlan(input: {
   if (!input.base.targeting) throw new Error('ENTRY_WRITER_REQUIRES_TARGETING')
   const base = structuredClone(input.base), renderingPlan = structuredClone(input.plan)
   const taskFocusLinks = buildTaskFocusEvidenceLinks({fit: input.base.targeting.fit, targets: input.base.targeting.targets, resume: input.resume})
+  const targetedEvidenceScores = targetingEvidenceScores(input.base.targeting.fit, input.base.targeting.targets, input.resume)
   // Timeline-only jobs can retain a verbatim scope list without asking the
   // model to manufacture contributions. These fixed blocks share the budget.
   for (const scope of renderingPlan.scopePlans.filter(item => item.treatment === 'timeline_line')) {
@@ -487,9 +503,7 @@ export function buildEntryWritingPlan(input: {
       // Restore selected facts lost by per-slot grouping. Context stays within the
       // validated semantic scope; a scope is not shared across unrelated projects.
       const candidates = input.resume.evidenceAtoms.filter(atom => atom.sourceScopeId === entry.scopeId
-        && (scopePlan.selectedEvidenceIds.includes(atom.evidenceId)
-          || (atom.claimType === 'other' && atom.status === 'source_supported' && !atom.riskFlags.length
-            && atom.verbatimText.trim().length >= 12 && !hasIncompleteMetricValue(atom.verbatimText))))
+        && scopePlan.selectedEvidenceIds.includes(atom.evidenceId))
       for (const atom of candidates) {
         if (entry.facts.some(fact => fact.evidenceId === atom.evidenceId)) continue
         const fact = factMap.get(atom.evidenceId) ?? routedFact(atom)
@@ -522,18 +536,60 @@ export function buildEntryWritingPlan(input: {
       entry.informationRouting = routing.assertions.filter(assertion => assertion.scopeId === entry.scopeId)
       entry.preparationTopics = routing.preparationTopics.filter(topic => topic.scopeId === entry.scopeId)
       const uncertain = new Set(entry.sourceUncertainties.filter(signal => !routing.admittedTextByEvidence.has(signal.evidenceId)).map(signal => signal.evidenceId))
-      // Answers already in the same scope are eligible body facts after the
-      // existing fact gate; they must not be handed back as user blanks.
-      for (const context of entry.gapContextFacts) {
-        const atom = atoms.get(context.evidenceId)
-        if (!atom || uncertain.has(atom.evidenceId) || !['action', 'responsibility', 'deliverable', 'result'].includes(atom.claimType)
-          || entry.facts.some(fact => fact.evidenceId === atom.evidenceId)) continue
-        const fact = routedFact(atom)
-        if (fact) { entry.facts.push(fact); factMap.set(fact.evidenceId, fact); base.expandedEvidenceIds[fact.evidenceId] ??= [fact.evidenceId] }
-      }
       entry.facts = entry.facts.filter(fact => !uncertain.has(fact.evidenceId))
       entry.gapContextFacts = [...entry.gapContextFacts.filter(fact => !uncertain.has(fact.evidenceId)),
         ...entry.sourceUncertainties.map(signal => ({evidenceId: signal.evidenceId, scopeId: signal.scopeId, text: signal.text}))]
+
+      // Explicit source-uncertainty claims keep their existing safe projection
+      // path. They are qualifiers for admitted source claims, not optional
+      // same-scope material competing for a job-focused body slot.
+      for (const signal of entry.sourceUncertainties) {
+        if (!routing.admittedTextByEvidence.has(signal.evidenceId) || unresolvedIds.has(signal.evidenceId)
+          || entry.facts.some(fact => fact.evidenceId === signal.evidenceId)) continue
+        const atom = atoms.get(signal.evidenceId)
+        const fact = atom && routedFact(atom)
+        if (!fact || !['action', 'responsibility', 'deliverable', 'result'].includes(fact.claimType)) continue
+        entry.facts.push(fact)
+        factMap.set(fact.evidenceId, fact)
+        base.expandedEvidenceIds[fact.evidenceId] ??= [fact.evidenceId]
+      }
+
+      // Keep the complete same-scope context for duplicate and known-answer
+      // checks. Promote only a small number of facts that are linked to the
+      // highest-priority job targets into the body-writing pool.
+      const eligibleScopeEvidenceIds = input.resume.evidenceAtoms.filter(atom => atom.sourceScopeId === entry.scopeId
+        && ['action', 'responsibility', 'deliverable', 'result', 'other'].includes(atom.claimType)
+        && !uncertain.has(atom.evidenceId) && !unresolvedIds.has(atom.evidenceId)
+        && !atom.riskFlags.some(flag => ['sensitive_pii', 'prompt_injection_like_text'].includes(flag)))
+        .map(atom => atom.evidenceId)
+      const scopeFocus = buildEntryInquiryFocus({fit: base.targeting!.fit, targets: base.targeting!.targets,
+        resume: input.resume, scopeId: entry.scopeId, allowedEvidenceIds: eligibleScopeEvidenceIds})
+        .filter(target => ['core', 'supporting'].includes(target.priority))
+        .sort((a, b) => ENTRY_FOCUS_PRIORITY[a.priority] - ENTRY_FOCUS_PRIORITY[b.priority]
+          || ENTRY_FOCUS_RELATION[a.relation] - ENTRY_FOCUS_RELATION[b.relation]
+          || b.evidenceIds.reduce((best, id) => Math.max(best, targetedEvidenceScores.get(id) ?? 0), 0)
+            - a.evidenceIds.reduce((best, id) => Math.max(best, targetedEvidenceScores.get(id) ?? 0), 0)
+          || a.id.localeCompare(b.id))
+      let promotedTargetCandidates = 0
+      for (const focus of scopeFocus) {
+        if (promotedTargetCandidates >= ENTRY_FOCUS_CANDIDATE_LIMIT) break
+        const candidateAtoms = focus.evidenceIds.map(id => atoms.get(id)).filter((item): item is EvidenceAtom => Boolean(item))
+          .filter(item => ['action', 'responsibility', 'deliverable', 'result', 'other'].includes(item.claimType)
+            && !entry.facts.some(fact => fact.evidenceId === item.evidenceId))
+          .sort((a, b) => (targetedEvidenceScores.get(b.evidenceId) ?? 0) - (targetedEvidenceScores.get(a.evidenceId) ?? 0)
+            || Number(['result', 'deliverable'].includes(b.claimType)) - Number(['result', 'deliverable'].includes(a.claimType))
+            || a.sourceSpan.start - b.sourceSpan.start || a.evidenceId.localeCompare(b.evidenceId))
+        const selected = candidateAtoms.flatMap(atom => {
+          const fact = routedFact(atom)
+          return fact ? [{atom, fact}] : []
+        })[0]
+        if (!selected || uncertain.has(selected.atom.evidenceId) || unresolvedIds.has(selected.atom.evidenceId)) continue
+        const {atom, fact} = selected
+        entry.facts.push(fact)
+        factMap.set(fact.evidenceId, fact)
+        base.expandedEvidenceIds[fact.evidenceId] ??= [fact.evidenceId]
+        promotedTargetCandidates += 1
+      }
       entry.coreEvidenceIds = entry.coreEvidenceIds.filter(id => !uncertain.has(id))
       const scopePlan = renderingPlan.scopePlans.find(scope => scope.scopeId === entry.scopeId)
       if (scopePlan) scopePlan.selectedEvidenceIds = [...new Set([...scopePlan.selectedEvidenceIds, ...entry.facts.map(fact => fact.evidenceId)])]
@@ -564,6 +620,51 @@ export function buildEntryWritingPlan(input: {
     entry.targetInquiryFocus = business(entry.slot) ? buildEntryInquiryFocus({fit: base.targeting!.fit,
       targets: base.targeting!.targets, resume: input.resume, scopeId: entry.scopeId,
       allowedEvidenceIds: entry.facts.map(fact => fact.evidenceId)}) : []
+    if (business(entry.slot)) {
+      const focusById = new Map<string, {id: string; priority: 'core' | 'supporting' | 'optional' | 'unclear';
+        relation: 'direct' | 'transferable' | 'partial'; evidenceIds: Set<string>}>()
+      for (const target of [...(entry.targetInquiryFocus ?? []), ...(entry.targetTaskFocus ?? [])]) {
+        const current = focusById.get(target.id)
+        if (!current) focusById.set(target.id, {id: target.id, priority: target.priority, relation: target.relation,
+          evidenceIds: new Set(target.evidenceIds)})
+        else {
+          if (ENTRY_FOCUS_PRIORITY[target.priority] < ENTRY_FOCUS_PRIORITY[current.priority]) current.priority = target.priority
+          if (ENTRY_FOCUS_RELATION[target.relation] < ENTRY_FOCUS_RELATION[current.relation]) current.relation = target.relation
+          for (const evidenceId of target.evidenceIds) current.evidenceIds.add(evidenceId)
+        }
+      }
+      const factQuality = (evidenceId: string) => {
+        const atom = atoms.get(evidenceId)
+        if (!atom) return 0
+        return (['result', 'deliverable'].includes(atom.claimType) ? 2 : 0)
+          + (atom.attributionLevel === 'owned' || atom.attributionLevel === 'drove' ? 1 : 0)
+      }
+      const objectives = [...focusById.values()]
+        .filter(target => ['core', 'supporting'].includes(target.priority))
+        .map(target => ({...target, evidenceIds: [...target.evidenceIds]
+          .filter(evidenceId => entry.facts.some(fact => fact.evidenceId === evidenceId))}))
+        .filter(target => target.evidenceIds.length)
+        .sort((a, b) => ENTRY_FOCUS_PRIORITY[a.priority] - ENTRY_FOCUS_PRIORITY[b.priority]
+          || ENTRY_FOCUS_RELATION[a.relation] - ENTRY_FOCUS_RELATION[b.relation]
+          || Math.max(...b.evidenceIds.map(id => (targetedEvidenceScores.get(id) ?? 0) + factQuality(id)))
+            - Math.max(...a.evidenceIds.map(id => (targetedEvidenceScores.get(id) ?? 0) + factQuality(id)))
+          || a.id.localeCompare(b.id))
+      const primaryTargets: EntryEditorialFocus['primaryTargets'] = []
+      for (const target of objectives) {
+        const primaryEvidenceId = [...target.evidenceIds].sort((a, b) =>
+          (targetedEvidenceScores.get(b) ?? 0) + factQuality(b)
+            - ((targetedEvidenceScores.get(a) ?? 0) + factQuality(a)) || a.localeCompare(b))[0]
+        if (!primaryEvidenceId) continue
+        primaryTargets.push({targetId: target.id, priority: target.priority as 'core' | 'supporting',
+          relation: target.relation, primaryEvidenceId,
+          supportingEvidenceIds: target.evidenceIds.filter(id => id !== primaryEvidenceId)})
+        if (primaryTargets.length >= ENTRY_FOCUS_TARGET_LIMIT) break
+      }
+      if (primaryTargets.length) {
+        entry.editorialFocus = {primaryTargets}
+        entry.coreEvidenceIds.push(...primaryTargets.map(target => target.primaryEvidenceId))
+      }
+    }
     entry.taskIds = business(entry.slot)
       ? [...new Set(entry.targetTaskFocus?.filter(task => task.relation !== 'partial').map(task => task.id) ?? [])]
       : [...new Set(entry.taskIds)]
@@ -656,6 +757,9 @@ export function entryWritingPayload(plan: EntryWritingPlan) {
           // per-entry relation and evidence mapping here to avoid repeating JD tokens.
           targetTaskFocus: (entry.targetTaskFocus ?? []).map(({text: _text, unprovenAspect: _unprovenAspect, ...focus}) => focus),
           targetInquiryFocus: targetInquiryFocus.map(({text: _text, unprovenAspect: _unprovenAspect, ...focus}) => focus),
+          ...(entry.editorialFocus ? {editorialFocus: {primaryTargets: entry.editorialFocus.primaryTargets.map(({targetId, primaryEvidenceId}) => ({
+            targetId, primaryEvidenceId,
+          }))}} : {}),
           ...(matchReviewFocus ? {matchReviewFocus: {targetId: matchReviewFocus.id, unprovenAspect: matchReviewFocus.unprovenAspect}} : {}),
           informationRouting: entry.informationRouting ?? [], preparationTopics: entry.preparationTopics ?? [],
           sourceClaimTemplates: (entry.sourceUncertainties ?? []).flatMap(signal => {const template = sourceClaimTemplateV6(signal); return template ? [template] : []}),
@@ -968,6 +1072,10 @@ export function compileEntryWriting(input: {
     const allowed = entry.facts.map(fact => fact.evidenceId)
     const used = new Set(paragraphs.flatMap(p => p.evidenceIds))
     const joined = paragraphs.map(p => p.text).join('；')
+    const omittedJobTargets = (entry.editorialFocus?.primaryTargets ?? []).filter(target => !used.has(target.primaryEvidenceId))
+    if (omittedJobTargets.length) warnings.push(writingIssue('WRITER_JOB_FOCUS_OMITTED', entry.entryId,
+      omittedJobTargets.map(target => target.primaryEvidenceId),
+      '本段没有呈现服务端选定的主岗位证据，已保留质量提示。', 'warning'))
     const actionEvidence = new Set(entry.strategyActions?.filter(action => action.evidenceIds.some(id => {
       const atom = input.resume.evidenceAtoms.find(item => item.evidenceId === id)
       return used.has(id) && atom && ['action', 'responsibility', 'deliverable', 'result'].includes(atom.claimType)

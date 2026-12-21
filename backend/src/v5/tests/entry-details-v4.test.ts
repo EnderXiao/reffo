@@ -466,11 +466,12 @@ test('coverage repair drops untrusted metadata without adding body or claiming i
   expect(JSON.stringify(corrected.coverage)).not.toContain('无来源增长')
 })
 
-test('same-scope known answers enter both the body fact pool and final rendering allocation', () => {
+test('same-scope known answers enter body allocation only when they support a priority job target', () => {
   const f = fixture(), answer: EvidenceAtom = {...structuredClone(f.source), evidenceId: 'known-design-output',
     verbatimText: '参与团队交付需求文档、页面原型和交互流程。', normalizedClaim: '参与团队交付需求文档、页面原型和交互流程。',
     sourceSpan: {start: 15000, end: 15020}, riskFlags: [], qualifiers: [], numericAtoms: []}
   f.input.resume.evidenceAtoms.push(answer)
+  f.input.targeting.fit.links.find(link => link.targetId === 'job:task:t1')!.evidenceIds = [answer.evidenceId]
   const plan = buildEntryWritingPlan({...f.input, base: buildWritingPlan(f.input)})
   expect(plan.entries.find(entry => entry.scopeId === answer.sourceScopeId)?.facts.some(fact => fact.evidenceId === answer.evidenceId)).toBe(true)
   expect(plan.renderingPlan.scopePlans.find(scope => scope.scopeId === answer.sourceScopeId)?.selectedEvidenceIds).toContain(answer.evidenceId)
