@@ -22,7 +22,7 @@ async function guardLandingEntry() {
   const pages = Taro.getCurrentPages()
   if (pages.length === 0) return
   const route = pages[pages.length - 1]?.route || ''
-  if (route === routePaths.landing.slice(1)) return
+  if (route === routePaths.landing.slice(1) || route === routePaths.profileContent.slice(1)) return
 
   const seen = await storage.getItem(LANDING_SEEN_STORAGE_KEY)
   if (seen !== '1') await Taro.reLaunch({url: routePaths.landing})

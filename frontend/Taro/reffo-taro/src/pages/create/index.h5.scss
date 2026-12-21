@@ -1603,6 +1603,28 @@ taro-image-core.reffo-create-job__upload-file-icon .taro-img,
   animation: reffo-generation-step-pulse 1100ms ease-in-out infinite;
 }
 
+.reffo-create-generation__step--done .reffo-create-generation__step-dot {
+  position: relative;
+  width: 7px;
+  height: 9px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  animation: none;
+}
+
+.reffo-create-generation__step--done .reffo-create-generation__step-dot::after {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 0;
+  width: 4px;
+  height: 7px;
+  border-right: 1.5px solid #aaa7a7;
+  border-bottom: 1.5px solid #aaa7a7;
+  transform: rotate(45deg);
+}
+
 .reffo-create-generation__actions {
   position: absolute;
   inset: auto 28px max(28px, env(safe-area-inset-bottom));

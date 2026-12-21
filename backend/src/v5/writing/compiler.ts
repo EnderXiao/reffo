@@ -1,6 +1,6 @@
 import { p06CompositionOutputSchema, type P06CompositionOutput } from '@/v5/composition/contract'
 import { renderValidatedCompositionArtifact } from '@/v5/composition/compiler'
-import type { GenerationPolicy, ResumeEvidenceBundle, ValidationIssue, V5ResumePlan } from '@/v5/types'
+import type { GenerationPolicy, ResumeEvidenceBundle, ValidationIssue, V5ResumePlan, WritingIssueOrigin } from '@/v5/types'
 import { inspectSupportedWriting, writingIssue, writingNumbers } from '@/v5/writing/facts'
 import type { WritingPlan } from '@/v5/writing/plan'
 import { deriveWritingSourceExcerpts, sourceAtomsForWritingInspection } from '@/v5/writing/source-excerpts'
@@ -9,6 +9,7 @@ import { hasIncompleteMetricValue } from '@/v5/composition/source-display'
 import { deriveWritingContexts } from '@/v5/writing/context'
 import { isPracticeSkillEvidence, PRACTICE_SKILL_POLICY } from '@/v5/writing/skills'
 import { deriveEducationIdentity, inspectEducationIdentity } from '@/v5/writing/identity'
+import {resolveIssueOrigin} from './issue-origin'
 
 export const WRITING_COMPILER_VERSION = 'supported-writing-compiler-v6' as const
 
@@ -16,12 +17,15 @@ export const WRITING_QUALITY_CODES = new Set(['WRITER_CORE_RESULT_OMITTED', 'WRI
 
 export class SupportedWritingError extends Error {
   readonly code = 'SUPPORTED_WRITING_VALIDATION_FAILED' as const
+  readonly issues: ValidationIssue[]
   recoveryDiagnostics?: import('./recovery-diagnostics').WritingRecoveryDiagnostics
   constructor(
-    readonly issues: ValidationIssue[],
+    issues: ValidationIssue[],
     readonly sourceParagraphIndicesByPath: ReadonlyMap<string, readonly number[]> = new Map(),
+    writingOrigins?: ReadonlyMap<string, WritingIssueOrigin>,
   ) {
-    super('正文未通过受控写作校验；不发起模型互审或自动重写。')
+    super('正文未通过受控写作校验。')
+    this.issues = !writingOrigins ? issues : issues.map(issue => ({...issue, writingOrigin: resolveIssueOrigin(issue, writingOrigins)}))
     this.name = 'SupportedWritingError'
   }
 }
@@ -32,6 +36,7 @@ export function compileWritingArtifact(input: {
   resume: ResumeEvidenceBundle
   plan: V5ResumePlan
   policy: GenerationPolicy
+  writingOrigins?: ReadonlyMap<string, WritingIssueOrigin>
 }) {
   const parsed = p06CompositionOutputSchema.safeParse(input.composition)
   if (!parsed.success) throw new SupportedWritingError([
@@ -56,6 +61,20 @@ export function compileWritingArtifact(input: {
       continue
     }
     seenSlots.add(block.slotId)
+    const core = input.writingPlan.coreEvidenceIdsBySlot[slot.slotId] ?? []
+    const skillAbstraction = slot.kind === 'skill' && input.writingPlan.skillPolicy === PRACTICE_SKILL_POLICY
+    if (slot.kind === 'skill') {
+      const invalidEvidence = block.evidenceIds.some(id => {
+        const atom = atoms.get(id)
+        return !atom || (skillAbstraction ? !isPracticeSkillEvidence(atom, input.plan) : atom.claimType !== 'skill')
+      })
+      if (invalidEvidence) {
+        issues.push(writingIssue('WRITER_SKILL_EVIDENCE_INVALID', slot.outputPath, block.evidenceIds,
+          skillAbstraction ? '技能概括没有可用的源技能或业务实践依据，已从成品中移除该条技能陈述。'
+            : '当前写作策略未启用实践归纳，技能条只能引用源简历技能。'))
+        continue
+      }
+    }
     issues.push(...inspectEducationIdentity(block.text, educationIdentity, slot.outputPath))
     const budget = input.writingPlan.documentEditorial?.abstractBudgets
     if (budget && (slot.kind === 'summary' || slot.kind === 'skill')
@@ -76,11 +95,6 @@ export function compileWritingArtifact(input: {
     if (/[\r\n]|```|^\s*(?:#{1,6}|[-*+])\s|<\/?[a-z][^>]*>/iu.test(block.text)) {
       report('WRITER_TEXT_STRUCTURE_INVALID', '正文必须是一行纯文本，不能自行添加文档结构。')
     }
-    const core = input.writingPlan.coreEvidenceIdsBySlot[slot.slotId] ?? []
-    const skillAbstraction = slot.kind === 'skill' && input.writingPlan.skillPolicy === PRACTICE_SKILL_POLICY
-    if (skillAbstraction && block.evidenceIds.some(id => !atoms.get(id) || !isPracticeSkillEvidence(atoms.get(id)!, input.plan))) {
-      report('WRITER_SKILL_EVIDENCE_INVALID', '技能概括只能使用已选技能或真实业务实践。')
-    }
     for (const id of block.evidenceIds) {
       const fact = input.writingPlan.facts.find(fact => fact.evidenceId === id)
       if (!fact?.contextForEvidenceId) continue
@@ -95,10 +109,16 @@ export function compileWritingArtifact(input: {
         report('WRITER_CONTEXT_WITHOUT_ACTION', '背景语境只能随来源关联的实际行动使用，不能成为独立贡献。')
       }
     }
-    if (core.some(id => !block.evidenceIds.includes(id))) report('WRITER_CORE_EVIDENCE_MISSING', '遗漏当前主题的核心贡献引用。')
+    if (core.some(id => !block.evidenceIds.includes(id))) {
+      issues.push(writingIssue('WRITER_CORE_EVIDENCE_MISSING', block.slotId, core,
+        '计划中的核心材料没有全部呈现，保留内容覆盖提示。', 'warning'))
+    }
     if (slot.kind !== 'summary' && !skillAbstraction) {
       const group = input.writingPlan.entryParagraphGroups?.[block.slotId]
-      if (block.evidenceIds.some(id => usedBody.has(id) && (!group || usedBody.get(id) !== group))) report('WRITER_DUPLICATE_BODY_FACT', '同一事实被重复写入多个正文主题。')
+      if (block.evidenceIds.some(id => usedBody.has(id) && (!group || usedBody.get(id) !== group))) {
+        issues.push(writingIssue('WRITER_DUPLICATE_BODY_FACT', block.slotId, block.evidenceIds,
+          '同一事实出现在多个正文主题，保留重复内容提示。', 'warning'))
+      }
       block.evidenceIds.forEach(id => usedBody.set(id, group ?? block.slotId))
       const outputNumbers = new Set(writingNumbers(block.text))
       const coreFacts = input.writingPlan.facts.filter(fact => core.includes(fact.evidenceId))
@@ -106,7 +126,8 @@ export function compileWritingArtifact(input: {
       const coreResultNumbers = coreFacts.flatMap(fact => fact.requiredNumbers
         ?? (['result', 'deliverable'].includes(fact.claimType) ? fact.protectedNumbers : []))
       if (coreResultNumbers.some(value => !outputNumbers.has(value))) {
-        report('WRITER_CORE_RESULT_OMITTED', '核心交付或成果中的数值信息被省略，不能仅保留引用冒充覆盖。')
+        issues.push(writingIssue('WRITER_CORE_RESULT_OMITTED', block.slotId, core,
+          '核心成果中的源文数值没有呈现，保留内容覆盖提示。', 'warning'))
       }
       const supportingNumbers = coreFacts.flatMap(fact => fact.protectedNumbers)
         .filter(value => !coreResultNumbers.includes(value))
@@ -131,8 +152,10 @@ export function compileWritingArtifact(input: {
       report('WRITER_SCOPE_MISMATCH', '正文证据缺失、不可使用或与经历归属不一致。')
       continue
     }
-    issues.push(...inspectSupportedWriting(block.text, sourceAtomsForWritingInspection(sourceAtoms, excerpts), slot.outputPath,
-      Boolean(input.writingPlan.entryParagraphGroups)))
+    const supportedIssues = inspectSupportedWriting(block.text, sourceAtomsForWritingInspection(sourceAtoms, excerpts), slot.outputPath,
+      Boolean(input.writingPlan.entryParagraphGroups))
+    const origin = input.writingOrigins?.get(block.slotId)
+    issues.push(...supportedIssues.map(issue => origin ? {...issue, writingOrigin: origin} : issue))
     materialized.blocks.push({ ...block, evidenceIds: expandedIds })
   }
   for (const block of blocks) {
@@ -148,7 +171,7 @@ export function compileWritingArtifact(input: {
     }
   }
   for (const slot of blueprint.slots.filter(slot => slot.required && !seenSlots.has(slot.slotId))) {
-    issues.push(writingIssue('WRITER_REQUIRED_SLOT_MISSING', slot.slotId, [], '遗漏已计划的正文或摘要。'))
+    issues.push(writingIssue('WRITER_REQUIRED_SLOT_MISSING', slot.slotId, [], '计划中的正文或摘要未生成，保留内容完整度提示。', 'warning'))
   }
   if (issues.some(issue => issue.severity === 'error')) throw new SupportedWritingError(issues)
   const result = renderValidatedCompositionArtifact({ ...input, composition: materialized, blueprint })

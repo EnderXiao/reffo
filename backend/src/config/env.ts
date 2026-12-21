@@ -1,4 +1,3 @@
-import { parseDeepSeekExtractionThinking } from './deepseek-thinking'
 import { assertV5ReleaseConfiguration } from './v5-release'
 
 const NONPROD_CORS_ORIGINS = [
@@ -44,6 +43,13 @@ type AppEnv = 'local' | 'nonprod' | 'prod'
 type SupabaseProjectEnv = 'nonprod' | 'prod' | ''
 type DatabaseProvider = 'sqlite' | 'supabase'
 export type V5StructuredOutputMode = 'auto' | 'native' | 'json_object'
+export type MatchScorePolicy = 'v3' | 'shadow' | 'v4'
+
+function matchScorePolicy(value: string | undefined): MatchScorePolicy {
+  if (!value || value === 'v4') return 'v4'
+  if (value === 'v3' || value === 'shadow') return value
+  throw new Error('MATCH_SCORE_POLICY must be v3, shadow or v4')
+}
 
 function parseAppEnv(value: string | undefined): AppEnv {
   const normalizedValue = value?.trim().toLowerCase()
@@ -143,20 +149,12 @@ export const env = {
   OPENAI_API_KEY: process.env.OPENAI_API_KEY || '',
   OPENAI_BASE_URL: process.env.OPENAI_BASE_URL || 'https://api.deepseek.com',
   AI_MODEL: process.env.AI_MODEL || 'deepseek-v4-flash',
-  DEEPSEEK_THINKING_MODE: process.env.DEEPSEEK_THINKING_MODE || 'enabled',
-  DEEPSEEK_P01_THINKING_MODE: parseDeepSeekExtractionThinking(process.env.DEEPSEEK_P01_THINKING_MODE || 'enabled'),
-  DEEPSEEK_REASONING_EFFORT: process.env.DEEPSEEK_REASONING_EFFORT || 'high',
-  // 生产默认全局关 think 时，写作阶段（P06C）单独开低强度推理，压住证据引用错位率。
-  DEEPSEEK_WRITING_THINKING_MODE: process.env.DEEPSEEK_WRITING_THINKING_MODE || 'enabled',
-  DEEPSEEK_WRITING_REASONING_EFFORT: process.env.DEEPSEEK_WRITING_REASONING_EFFORT || 'low',
-  // DeepSeek thinking consumes the same completion budget as final output.
-  // Reserve an explicit budget when a provider caller omits maxOutputTokens.
-  DEEPSEEK_THINKING_MAX_TOKENS: parsePositiveInteger(process.env.DEEPSEEK_THINKING_MAX_TOKENS, 12000),
   AI_FALLBACK_MODELS: (process.env.AI_FALLBACK_MODELS || '')
     .split(',')
     .map((model) => model.trim())
     .filter(Boolean),
   V5_QUALITY_JUDGE_ENABLED: parseBoolean(process.env.V5_QUALITY_JUDGE_ENABLED, false),
+  MATCH_SCORE_POLICY: matchScorePolicy(process.env.MATCH_SCORE_POLICY),
   // 分步调用共享的会话级时间预算：/analyze 起算，/match、/generate、/interview 按剩余预算收紧各自上限。
   V5_SESSION_BUDGET_MS: parsePositiveInteger(process.env.V5_SESSION_BUDGET_MS, 480000),
   V5_CONTEXT_WINDOW_TOKENS: parsePositiveInteger(process.env.V5_CONTEXT_WINDOW_TOKENS, 64000),

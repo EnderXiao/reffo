@@ -2,6 +2,7 @@ import {describe, expect, test} from 'bun:test'
 import {V5WorkflowBlockedError} from '@/v5/errors'
 import {summarizeGenerationJob, type GenerationJob} from '@/types/generation-job'
 import {generationJobFailure} from './generation-job-failure'
+import {writingIssue} from '@/v5/writing/facts'
 
 describe('生成失败的可操作提示和安全诊断', () => {
   test('区分服务容量阻断与匹配结果校验，不把修复体积问题归因于用户材料', () => {
@@ -67,5 +68,33 @@ describe('生成失败的可操作提示和安全诊断', () => {
     expect(summary).not.toHaveProperty('payload')
     expect(summary).not.toHaveProperty('user_id')
     expect(JSON.stringify(summary)).not.toContain('private')
+  })
+
+  test('正文诊断区分警告和阻断，公开摘要仅保留既有恢复字段', () => {
+    const code = 'WRITER_EDITORIAL_LEAK'
+    const makeError = (attempt: number) => new V5WorkflowBlockedError({code: 'V5_SUPPORTED_WRITING_BLOCKED', state: 'blocked_fact_validation',
+      message: '私有草稿', issues: [writingIssue('WRITER_ABSTRACT_TOO_LONG', 'skills[0]', [], '篇幅', 'warning'),
+        writingIssue(code, 'private-path', [], '命中原句')],
+      writingRecovery: {initialIssueCodes: [code], finalIssueCodes: [code], recoveredEntryIds: [], decisions: [
+        {attempt, entryId: null, disposition: 'blocked', issueCodes: [code], issueSubcodes: ['EDITORIAL_REVIEW'],
+          locationKind: 'ambiguous', reason: 'ambiguous_origin', detectedAt: 'compiler'},
+      ]}})
+    const first = generationJobFailure(makeError(0), 'optimized')
+    expect(first.message).not.toMatch(/已尝试|已保留/u)
+    const {failure, message} = generationJobFailure(makeError(1), 'optimized', undefined, true)
+    expect(message).toMatch(/已尝试.*已保留源简历和岗位分析/u)
+    expect(failure).toMatchObject({blockingIssueCodes: [code], warningIssueCodes: ['WRITER_ABSTRACT_TOO_LONG'],
+      issueCodes: ['WRITER_ABSTRACT_TOO_LONG', code], writingRecovery: {decisions: [{reason: 'ambiguous_origin', detectedAt: 'compiler'}]}})
+    const job = {payload: {input: {}, failure}} as GenerationJob
+    const publicFailure = summarizeGenerationJob(job).failure
+    expect(publicFailure?.writingRecovery?.decisions).toEqual([{attempt: 1, entryId: null, disposition: 'blocked', issueCodes: [code]}])
+    expect(JSON.stringify(publicFailure)).not.toMatch(/EDITORIAL_REVIEW|private-path|命中原句|ambiguous_origin/u)
+
+    delete failure.blockingIssueCodes
+    delete failure.warningIssueCodes
+    const legacy = summarizeGenerationJob(job).failure
+    expect(legacy?.issueCodes).toEqual(['WRITER_ABSTRACT_TOO_LONG', code])
+    expect(legacy).not.toHaveProperty('blockingIssueCodes')
+    expect(legacy).not.toHaveProperty('warningIssueCodes')
   })
 })

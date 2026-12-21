@@ -67,6 +67,7 @@ describe('GenerationStageH5', () => {
   test('loading 三阶段独立依次激活并完整播放', () => {
     jest.useFakeTimers()
     try {
+      expect(GENERATION_PRESENTATION_STEP_DURATION_MS).toBe(1500)
       const onPresentationComplete = jest.fn()
       render(
         <GenerationStageH5
@@ -81,6 +82,7 @@ describe('GenerationStageH5', () => {
 
       act(() => { jest.advanceTimersByTime(GENERATION_PRESENTATION_STEP_DURATION_MS) })
       expect(screen.getByTestId('generation-presentation-analyzing').getAttribute('data-status')).toBe('done')
+      expect(screen.getByTestId('generation-presentation-analyzing').className).toContain('step--done')
       expect(screen.getByTestId('generation-presentation-matching').getAttribute('data-status')).toBe('active')
 
       act(() => { jest.advanceTimersByTime(GENERATION_PRESENTATION_STEP_DURATION_MS) })

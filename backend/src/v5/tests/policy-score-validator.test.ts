@@ -481,8 +481,13 @@ describe('v5 adaptive policy, scoring and gates', () => {
       '### 甲公司｜产品经理｜2022 - 至今',
       '### 乙公司｜研发经理｜2020 - 2021'
     )
-    const validation = validateGeneratedResumeArtifact({ artifact, resume, plan: fixture.plan, policy: fixture.policy })
-    expect(validation.issues.map(item => item.code)).toContain('MARKDOWN_SCOPE_ATTRIBUTION_MISMATCH')
+    const validation = validateGeneratedResumeArtifact({ artifact, resume, plan: fixture.plan, policy: fixture.policy,
+      gateMode: 'relaxed_release' })
+    expect(validation.passed).toBe(false)
+    expect(validation.issues).toContainEqual(expect.objectContaining({
+      code: 'MARKDOWN_SCOPE_ATTRIBUTION_MISMATCH',
+      severity: 'error',
+    }))
   })
 
   test('rejects a model-authored lower-bound exception when evidence is sufficient', () => {
@@ -1500,7 +1505,10 @@ describe('v5 adaptive policy, scoring and gates', () => {
     })
 
     expect(validation.passed).toBe(false)
-    expect(validation.issues.map(item => item.code)).toContain('SCOPE_NON_BUSINESS_EVIDENCE')
+    expect(validation.issues).toContainEqual(expect.objectContaining({
+      code: 'SCOPE_NON_BUSINESS_EVIDENCE',
+      severity: 'error',
+    }))
   })
 
   test('does not let identical text from another scope satisfy exact evidence coverage', () => {

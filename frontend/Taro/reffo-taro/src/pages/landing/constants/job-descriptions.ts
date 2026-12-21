@@ -1,7 +1,13 @@
 import presets from '../config/presets.json'
 
 export interface LandingJobDescription {
-  id: 'custom' | 'software' | 'product' | 'data' | 'operations'
+  id: string
+  direction?: 'direct_match' | 'horizontal_transfer' | 'cross_industry_transfer'
+  industry?: string
+  cardStyleId?: 'software' | 'product' | 'data'
+  recommendation_option_token?: string
+  recommendationReason?: string
+  skillGaps?: string[]
   title: string
   company: string
   location: string
@@ -17,9 +23,22 @@ export interface LandingJobDescription {
 }
 
 // Keep page code dependent on a stable data contract. Content can later come from a config API.
-export const LANDING_JOB_DESCRIPTIONS = presets.jobDescriptions as LandingJobDescription[]
-export const LANDING_PRESET_JOB_DESCRIPTIONS = LANDING_JOB_DESCRIPTIONS.filter(job => job.id !== 'custom')
-export const LANDING_ONBOARDING_JOB_DESCRIPTIONS = LANDING_PRESET_JOB_DESCRIPTIONS.slice(0, 3)
+export const LANDING_PRESET_JOB_DESCRIPTIONS_BY_RESUME = presets.presetJobsByResume as Record<string, LandingJobDescription[]>
+
+export function getLandingPresetJobDescriptions(resumeId: string) {
+  return LANDING_PRESET_JOB_DESCRIPTIONS_BY_RESUME[resumeId] ?? []
+}
+
+export function getLandingPresetJobDescription(resumeId: string, jobId?: string) {
+  return getLandingPresetJobDescriptions(resumeId).find(job => job.id === jobId) ?? null
+}
+
+export const LANDING_PRESET_JOB_DESCRIPTIONS = Object.values(LANDING_PRESET_JOB_DESCRIPTIONS_BY_RESUME).flat()
+export const LANDING_JOB_DESCRIPTIONS = [
+  ...(presets.jobDescriptions as LandingJobDescription[]),
+  ...LANDING_PRESET_JOB_DESCRIPTIONS,
+]
+export const LANDING_ONBOARDING_JOB_DESCRIPTIONS = getLandingPresetJobDescriptions('landing-resume-engineer')
 
 export function formatLandingJobDescription(job: LandingJobDescription) {
   return [

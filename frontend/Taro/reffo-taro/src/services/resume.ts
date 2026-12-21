@@ -11,6 +11,7 @@ import type {
   MatchWeaknessDetail,
   MatchOptimizationStrategyDetail,
 } from '@/types';
+import type {LandingJobOption} from '@/store/landingFlowStore'
 
 /**
  * 简历分析请求参数
@@ -80,6 +81,7 @@ export interface MatchResumeRequest {
   structured_resume: ResumeAnalysis['structured_resume'];
   jd_text?: string;
   preset_jd_id?: string;
+  recommendation_option_token?: string;
   landing?: boolean;
 }
 
@@ -90,6 +92,7 @@ export interface GenerateOptimizedResumeRequest {
   matching: MatchingApiResult;
   landing?: boolean;
   preset_jd_id?: string;
+  recommendation_option_token?: string;
 }
 
 export interface GenerateInterviewSuggestionsRequest {
@@ -98,6 +101,7 @@ export interface GenerateInterviewSuggestionsRequest {
   optimized_resume: string;
   landing?: boolean;
   preset_jd_id?: string;
+  recommendation_option_token?: string;
   history_id?: string;
   document_ref?: {documentId: string; revision: number; resolvedDigest?: string};
 }
@@ -516,9 +520,23 @@ export class ResumeApi {
     return normalizeAnalysis(analysis);
   }
 
+  async recommendLandingJobs(
+    resumeMarkdown: string,
+    options: {resumeParseId?: string} = {},
+  ): Promise<{jobs: LandingJobOption[]; recommendation_id: string; expires_at: string}> {
+    if (!resumeMarkdown?.trim()) {
+      throw new Error('简历正文为空，请重新选择文件');
+    }
+
+    return apiClient.post<{jobs: LandingJobOption[]; recommendation_id: string; expires_at: string}>('/mvp/landing/recommendations', {
+      resume_markdown: resumeMarkdown,
+      ...(options.resumeParseId ? {resume_parse_id: options.resumeParseId} : {}),
+    }, {timeout: 32000, retry: false});
+  }
+
   async matchResume(
     analysis: ResumeAnalysis,
-    jd: string | {presetJdId: string},
+    jd: string | {presetJdId: string} | {recommendationOptionToken: string},
     options: {landing?: boolean} & ResumeParseTraceOptions = {},
   ): Promise<MatchingResult> {
     if (!analysis?.structured_resume) {
@@ -529,8 +547,11 @@ export class ResumeApi {
       throw new Error('JD 内容不能为空且至少需要 10 个字符');
     }
 
-    if (typeof jd !== 'string' && !jd.presetJdId) {
+    if (typeof jd !== 'string' && 'presetJdId' in jd && !jd.presetJdId) {
       throw new Error('预设 JD ID 不存在');
+    }
+    if (typeof jd !== 'string' && 'recommendationOptionToken' in jd && !jd.recommendationOptionToken) {
+      throw new Error('岗位推荐令牌不存在');
     }
 
     const response = await apiClient.post<MatchingApiResult>(
@@ -540,7 +561,9 @@ export class ResumeApi {
         ...parseTracePayload(options),
         ...(typeof jd === 'string'
           ? {jd_text: jd}
-          : {preset_jd_id: jd.presetJdId}),
+          : 'presetJdId' in jd
+            ? {preset_jd_id: jd.presetJdId}
+            : {recommendation_option_token: jd.recommendationOptionToken}),
         ...(options.landing ? {landing: true} : {}),
       } satisfies MatchResumeRequest,
       // Match may perform up to two server-side continuation calls after a
@@ -555,7 +578,7 @@ export class ResumeApi {
   async generateOptimizedResume(
     analysis: ResumeAnalysis,
     matching: MatchingResult,
-    options: {landing?: boolean; presetJdId?: string} & ResumeParseTraceOptions = {},
+    options: {landing?: boolean; presetJdId?: string; recommendationOptionToken?: string} & ResumeParseTraceOptions = {},
   ): Promise<OptimizedResume> {
     if (!analysis?.structured_resume) {
       throw new Error('简历分析结果不存在');
@@ -577,6 +600,7 @@ export class ResumeApi {
         matching: toMatchingApiPayload(matching),
         ...(options.landing ? {landing: true} : {}),
         ...(options.presetJdId ? {preset_jd_id: options.presetJdId} : {}),
+        ...(options.recommendationOptionToken ? {recommendation_option_token: options.recommendationOptionToken} : {}),
       } satisfies GenerateOptimizedResumeRequest,
       {timeout: 90000, header: {'X-Reffo-Completion-Schema': 'resume-completion-v4'}},
     );
@@ -597,7 +621,7 @@ export class ResumeApi {
     analysis: ResumeAnalysis,
     matching: MatchingResult,
     optimized: OptimizedResume,
-    options: {landing?: boolean; presetJdId?: string; historyId?: string; documentRef?: GenerateInterviewSuggestionsRequest['document_ref']} = {},
+    options: {landing?: boolean; presetJdId?: string; recommendationOptionToken?: string; historyId?: string; documentRef?: GenerateInterviewSuggestionsRequest['document_ref']} = {},
   ): Promise<InterviewSuggestions> {
     if (!analysis) {
       throw new Error('简历分析结果不存在');
@@ -630,6 +654,7 @@ export class ResumeApi {
         ...(options.historyId ? {history_id: options.historyId, document_ref: options.documentRef} : {}),
         ...(options.landing ? {landing: true} : {}),
         ...(options.presetJdId ? {preset_jd_id: options.presetJdId} : {}),
+        ...(options.recommendationOptionToken ? {recommendation_option_token: options.recommendationOptionToken} : {}),
       } satisfies GenerateInterviewSuggestionsRequest,
       {timeout: 60000},
     );

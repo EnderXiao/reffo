@@ -1,10 +1,11 @@
 import { WRITING_FOCUS_VERSION, isWritingFocusPractice, measureWritingFocusCoverage, selectWritingProjectScopes, type WritingFocus } from '@/v5/planning/writing-focus'
 import { interviewDeliveryContradictions } from '@/v5/interview-delivery-boundaries'
+import { isInterviewerQuestion } from '@/v5/interview-question-direction'
 import { createHash } from 'node:crypto'
 import { formatTimelineHeading as timelineHeading } from '@/v5/composition/timeline-display'
 import { deriveInterviewCaseGroups } from '@/v5/interview-source-structure'
 import { interviewResultEvidenceAtoms, hasIncompleteInterviewResult } from '@/v5/interview-results'
-import { educationCompanion, educationDetailPriority, isEducationIdentityOnly } from '@/v5/writing/education'
+import { educationCompanion, educationDetailPriority, isEducationIdentityOnly, isScopeTimelineEvidence } from '@/v5/writing/education'
 import { isExactWorkScopeBrief, workScopeBrief } from '@/v5/writing/work-coverage'
 import { entryLayoutItemLimit } from '@/v5/writing/entry-layout'
 import type {
@@ -98,12 +99,9 @@ export const RELAXED_RELEASE_ADVISORY_CODES = new Set([
   'REQUIREMENT_MATCH_MISSING',
   'REQUIREMENT_MATCH_DUPLICATE',
   'MATCH_STRENGTH_INVALID',
-  'PLAN_BUSINESS_BUDGET_UNDER_TARGET',
-  'INVALID_BUSINESS_BULLET_POLICY',
+  // Keep this specific output-level warning as requested. Plan structure,
+  // scope attribution, source references and factual safety remain blocking.
   'BUSINESS_SCOPE_EVIDENCE_MISMATCH',
-  'SCOPE_NON_BUSINESS_EVIDENCE',
-  'OMIT_WITH_BUSINESS_CLAIM',
-  'TIMELINE_WITH_BUSINESS_CLAIM',
   'MINIMUM_BUSINESS_CONTENT_MISSING',
 ])
 
@@ -462,8 +460,10 @@ function identityEvidenceIds(resume: ResumeEvidenceBundle) {
 function timelineEvidenceIds(resume: ResumeEvidenceBundle) {
   const evidence = new Map(resume.evidenceAtoms.map(atom => [atom.evidenceId, atom]))
   return new Set(resume.timeline
-    .flatMap(item => item.evidenceIds)
-    .filter(id => evidence.get(id)?.claimType === 'timeline'))
+    .flatMap(item => item.evidenceIds.filter(id => {
+      const atom = evidence.get(id)
+      return atom && isScopeTimelineEvidence(atom, item)
+    })))
 }
 
 export function hasRenderableTimelineLine(
@@ -476,7 +476,7 @@ export function hasRenderableTimelineLine(
     const atom = evidence.get(id)
     return Boolean(
       atom
-      && atom.claimType === 'timeline'
+      && isScopeTimelineEvidence(atom, timeline)
       && atom.status !== 'excluded'
       && !atom.riskFlags.includes('sensitive_pii')
     )
@@ -1642,11 +1642,13 @@ function isTimelineOutputPath(outputPath: string) {
 
 function timelineClaimScopeIds(
   claim: GeneratedResumeArtifact['claims'][number],
-  evidence: ReadonlyMap<string, EvidenceAtom>
+  evidence: ReadonlyMap<string, EvidenceAtom>,
+  allowedEvidence: ReadonlySet<string>
 ) {
   return [...new Set(claim.evidenceIds
+    .filter(id => allowedEvidence.has(id))
     .map(id => evidence.get(id))
-    .filter((atom): atom is EvidenceAtom => Boolean(atom && atom.claimType === 'timeline'))
+    .filter((atom): atom is EvidenceAtom => Boolean(atom))
     .map(atom => atom.sourceScopeId))]
 }
 
@@ -2247,7 +2249,7 @@ export function validateGeneratedResumeArtifact(input: {
       continue
     }
     if (isTimelineOutputPath(claim.outputPath)) {
-      const timelineScopes = timelineClaimScopeIds(claim, evidence)
+      const timelineScopes = timelineClaimScopeIds(claim, evidence, allowedTimelineEvidence)
       const plannedAsTimelineLine = timelineScopes.length === 1
         && scopePlanById.get(timelineScopes[0])?.treatment === 'timeline_line'
       if (!plannedAsTimelineLine) {
@@ -2431,7 +2433,7 @@ export function validateGeneratedResumeArtifact(input: {
     }
     if (input.textPolicy === 'supported_writing_v1' && !isIdentityClaim && !isTimelineOutputPath(claim.outputPath)) {
       issues.push(...inspectSupportedWriting(claim.outputText, sourceAtomsForWritingInspection(atoms, writingExcerpts), claim.outputPath,
-        Boolean(input.entryParagraphPaths)))
+        Boolean(input.entryParagraphPaths)).map(issue => ({...issue, claimId: claim.claimId})))
     }
     const weakestRank = Math.min(...atoms.map(atom => attributionRank(atom.attributionLevel)))
     if (attributionRank(claim.attributionLevel) > weakestRank || hasUnsafeStrongVerb(claim.outputText, atoms)) {
@@ -2556,7 +2558,7 @@ export function validateGeneratedResumeArtifact(input: {
       isTimelineOutputPath(claim.outputPath)
       && (
         claim.outputPath === `timeline.${scopePlan.scopeId}`
-        || timelineClaimScopeIds(claim, evidence).includes(scopePlan.scopeId)
+        || timelineClaimScopeIds(claim, evidence, allowedTimelineEvidence).includes(scopePlan.scopeId)
       )
     ))
     if (scopePlan.treatment === 'timeline_line') {
@@ -3144,7 +3146,16 @@ export function validateInterviewPreparation(input: {
     }
   }
   for (const [index, followUp] of input.preparation.followUpQuestions.entries()) {
-    checkReferences(`followUpQuestions[${index}]`, [], followUp.relatedRequirementIds, followUp.assumptionContextIds)
+    const path = `followUpQuestions[${index}]`
+    checkReferences(path, [], followUp.relatedRequirementIds, followUp.assumptionContextIds)
+    if (isInterviewerQuestion(followUp.question)) {
+      issues.push(issue({
+        code: 'INTERVIEW_FOLLOW_UP_DIRECTION_INVALID',
+        outputPath: `${path}.question`,
+        message: '反问要求候选人解释自己的经历或贡献，提问角色方向错误。',
+        expectedConstraint: '由候选人向面试官提出可由对方回答的岗位、团队或工作问题。',
+      }))
+    }
   }
 
   return { passed: !issues.some(item => item.severity === 'error'), issues, value: input.preparation }

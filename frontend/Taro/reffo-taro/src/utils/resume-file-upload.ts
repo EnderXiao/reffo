@@ -8,7 +8,7 @@ import {
 
 export {formatResumeFileSize, isResumeFileUploadCancelled} from '@/utils/file-upload'
 
-export const RESUME_FILE_ACCEPT_TYPES = ['.pdf', '.doc', '.docx', '.md', '.txt'] as const
+export const RESUME_FILE_ACCEPT_TYPES = ['.pdf', '.md', '.txt'] as const
 export const RESUME_FILE_MAX_SIZE_MB = 10
 
 const TEXT_FILE_TYPES = new Set(['.md', '.txt'])
@@ -97,7 +97,7 @@ export async function pickAndParseResumeFile({
 
   const extension = getResumeFileExtension(selectedFile.name)
   if (!SUPPORTED_RESUME_FILE_TYPES.has(extension)) {
-    throw new Error('仅支持 PDF、DOC、DOCX、MD、TXT 文件')
+    throw new Error('仅支持 PDF、MD、TXT 文件')
   }
 
   if (selectedFile.size > RESUME_FILE_MAX_SIZE_MB * 1024 * 1024) {
@@ -133,7 +133,7 @@ export async function pickAndParseResumeFile({
     parseId = documentParseId(parsedDocument)
     extractedText = parsedDocument.markdown?.trim() || parsedDocument.rawText.trim()
   } else {
-    throw new Error('暂不支持 DOC/DOCX 解析，请另存为 PDF、MD 或 TXT')
+    throw new Error('文件格式暂不支持解析，请另存为 PDF、MD 或 TXT')
   }
 
   if (!isActive()) {

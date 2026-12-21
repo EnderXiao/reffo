@@ -1,3 +1,4 @@
+import {isJobRequirementText, isLowValueAnalysisText, selectAnalysisGaps} from '@/shared/job-analysis'
 import {isCurrentActionAnchor, type ResumeActionAnchor, type ResumeActionOutcome, type ResumeActionReview} from '@/shared/resume-actions'
 import {currentStrategyReview, resumeTextFingerprint} from '@/shared/resume-strategy'
 import type {
@@ -56,6 +57,7 @@ export function buildOptimizationStrategyGroups(result: ProcessResult, items = b
   }
   const related = (left: OptimizationStrategyViewItem, right: OptimizationStrategyViewItem) => {
     const a = actions.get(left.id), b = actions.get(right.id)
+    if (clean(left.strategyPoint) === clean(right.strategyPoint)) return true
     if (!a || !b || family(left.id) !== family(right.id)) return false
     if (intersects(a.detailIds, b.detailIds)) return true
     const sameFacts = a.evidenceIds.length > 0 && a.evidenceIds.length === b.evidenceIds.length
@@ -79,11 +81,12 @@ export function buildOptimizationStrategyGroups(result: ProcessResult, items = b
         : group.some(item => actions.get(item.id)?.eligibility === 'needs_user_fact') ? 3 : 4
   }
   return groups.map((members, order) => {
+    members = [...members].sort((a, b) => Number(b.relatedGapIds.length > 0) - Number(a.relatedGapIds.length > 0)
+      || Number(Boolean(strategyResumeReference(b, result))) - Number(Boolean(strategyResumeReference(a, result))))
     const requirementIds = unique(members.flatMap(item => actions.get(item.id)?.requirementIds ?? []))
     const relatedGapIds = unique(members.flatMap(item => item.relatedGapIds))
     const priority = rank(members)
-    return {id: `theme:${members.map(item => item.id).sort().join('|')}`, title: members.length > 1
-      ? `围绕同一${family(members[0].id) === 'add_detail_gap' ? '补充事实' : '实践与能力'}统一优化` : members[0].strategyPoint,
+    return {id: `theme:${members.map(item => item.id).sort().join('|')}`, title: members[0].strategyPoint,
       actionIds: members.map(item => item.id), requirementIds, relatedGapIds, items: members,
       priorityReason: ['先回应岗位必要条件', '优先处理岗位影响较大的差距', '已有事实可直接优化表达', '补充一项事实后继续完善', '作为后续准备，保留事实边界'][priority], priority, order}
   }).sort((a, b) => a.priority - b.priority || b.requirementIds.length - a.requirementIds.length || a.order - b.order)
@@ -104,8 +107,7 @@ function cleanItems(value: unknown, limit: number) {
 
 export function buildGapViewItems(result: ProcessResult, limit = 4): GapViewItem[] {
   const details = result.matching.weakness_details ?? []
-  const structuredItems = details
-    .filter(detail => clean(detail.weakness).length > 0)
+  const structuredItems = selectAnalysisGaps(details, result.matching.jd_structure?.basic_info)
     .slice(0, limit)
     .map((detail, index) => ({
       id: clean(detail.id) || `G${index + 1}`,
@@ -120,11 +122,9 @@ export function buildGapViewItems(result: ProcessResult, limit = 4): GapViewItem
       suggestion: clean(detail.suggestion),
     }))
 
-  if (structuredItems.length > 0) {
-    return structuredItems
-  }
+  if (details.length > 0) return structuredItems
 
-  const fallbackItems = cleanItems(result.matching.weaknesses, limit)
+  const fallbackItems = cleanItems(result.matching.weaknesses, Infinity).filter(title => !isLowValueAnalysisText(title) && isJobRequirementText(title)).slice(0, limit)
   return fallbackItems.map((title, index) => ({
     id: `G${index + 1}`,
     title,
@@ -155,7 +155,14 @@ export function buildOptimizationStrategyViewItems(
   const actionPlan = plan ?? result.optimized.action_plan ?? result.matching.action_plan
   if (actionPlan) {
     const actionReview = currentActionReview(result)
-    return actionPlan.actions.map(action => {
+    const allowedGaps = new Set(buildGapViewItems(result, Infinity).map(gap => gap.id))
+    const requirementSources = new Map(result.matching.jd_structure?.requirement_sources?.map(item => [item.requirement_id, item.source_quote]) ?? [])
+    return actionPlan.actions.filter(action => !isLowValueAnalysisText(action.title)
+      && !(action.origin === 'source_rule' && ['isolate_claim', 'preserve_fact', 'preparation_only'].includes(action.operation))
+      && (action.evidenceIds.length > 0 || action.detailIds.length > 0 || action.analysisGapIds.some(id => allowedGaps.has(id)))
+      && (!action.analysisGapIds.length || action.analysisGapIds.some(id => allowedGaps.has(id)))
+      && (!action.requirementIds.length || action.requirementIds.some(id => !requirementSources.has(id) || isJobRequirementText(requirementSources.get(id)!))))
+      .map(action => {
       const outcome = actionReview?.outcomes.find(item => item.actionId === action.actionId)
       return {
         id: action.actionId, relatedGapIds: [...action.analysisGapIds], strategyPoint: action.title,
@@ -172,7 +179,8 @@ export function buildOptimizationStrategyViewItems(
     return rank < 0 ? Infinity : rank
   }
   const structuredItems = details
-    .filter(detail => clean(detail.strategy_point).length > 0)
+    .filter(detail => clean(detail.strategy_point).length > 0 && !isLowValueAnalysisText(detail.strategy_point)
+      && (!detail.related_gap_ids.length || detail.related_gap_ids.some(id => orderedGaps.some(gap => gap.id === id))))
     .map((detail, index) => ({
       id: clean(detail.id) || `S${index + 1}`,
       relatedGapIds: cleanItems(detail.related_gap_ids, Infinity),
@@ -190,7 +198,8 @@ export function buildOptimizationStrategyViewItems(
       : gapRank(left.relatedGapIds) - gapRank(right.relatedGapIds)).slice(0, limit)
   }
 
-  return cleanItems(result.matching.optimization_suggestions, limit)
+  if (details.length) return []
+  return [...new Set(cleanItems(result.matching.optimization_suggestions, Infinity).filter(value => !isLowValueAnalysisText(value) && isJobRequirementText(value)))].slice(0, limit)
     .map((strategyPoint, index) => ({
       id: `S${index + 1}`,
       relatedGapIds: [],

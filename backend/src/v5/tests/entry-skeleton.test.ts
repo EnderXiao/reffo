@@ -8,7 +8,7 @@ import { buildEntryWritingPlan, compileEntryWriting, entryWritingPayload, entryW
 import { EntryJsonStream } from '@/v5/writing/entry-stream'
 import { writeValidatedEntries } from '@/v5/writing/entry-correction'
 import { FIVE_ELEMENTS, inspectEntrySkeleton, projectFactSegments, renderEntrySegments,
-  type EntryCoverage, type EntrySegment } from '@/v5/writing/entry-skeleton'
+  entrySegmentSchema, type EntryCoverage, type EntrySegment } from '@/v5/writing/entry-skeleton'
 import { validateGeneratedResumeArtifact } from '@/v5/validators'
 import { SupportedWritingError } from '@/v5/writing/compiler'
 
@@ -50,7 +50,7 @@ function addGap(f: ReturnType<typeof fixture>, template: Extract<EntrySegment, {
   f.written.gapDecisions = [{element, action: 'supplement', purpose: element === 'result' ? 'identify_deliverable' : element === 'responsibility' ? 'clarify_contribution' : element === 'project' ? 'identify_object' : 'explain_key_action', contextEvidenceIds: [f.id], targetTaskIds: []}]
   f.written.paragraphs[0].segments = [
     {kind: 'fact', text: '参与团队设计辅导系统，形成辅导能力设计', evidenceIds: [f.id]},
-    {kind: 'optional_gap_clause', template, candidates: template === 'design_deliverable' ? [{kind: 'design_deliverables'}] : []},
+    {kind: 'optional_gap_clause', template},
     {kind: 'fact', text: '。', evidenceIds: [f.id]},
   ]
 }
@@ -127,10 +127,8 @@ test.each(['problem', 'research_problem', 'design_deliverable'] as const)('typed
   expect(claim.outputText).toBe('- 参与团队设计辅导系统，形成辅导能力设计。')
   expect(claim.evidenceIds).toEqual([f.id])
   expect(projectFactSegments(f.written.paragraphs[0].segments)).toBe(claim.outputText.slice(2))
-  if (template === 'design_deliverable') {
-    expect(compiled.deliveryMarkdown).toContain('类别示例“需求文档/页面原型/交互流程”')
-    expect(compiled.deliveryMarkdown).toContain('须确实完成')
-  } else expect(compiled.deliveryMarkdown).not.toContain('可参考')
+  expect(compiled.deliveryMarkdown).not.toMatch(/类别示例|可参考/)
+  expect(compiled.completionDocument.blocks.flatMap(block => block.segments).find(segment => segment.kind === 'optional_gap_clause')).not.toHaveProperty('candidates')
   const validation = validateGeneratedResumeArtifact({artifact: compiled.artifact, resume: f.input.resume,
     plan: compiled.renderingPlan, policy: f.input.policy, gateMode: 'relaxed_release',
     textPolicy: 'supported_writing_v1', skillPolicy: f.base.skillPolicy, entryParagraphPaths: compiled.entryParagraphPaths})
@@ -160,27 +158,18 @@ test.each(['missing_before', 'dangling_verb', 'comma_before', 'missing_after_pun
   if (mutation === 'dangling_verb') segments[0] = {kind: 'fact', text: '参与团队设计辅导系统，针对', evidenceIds: [f.id]}
   if (mutation === 'comma_before') segments[0] = {kind: 'fact', text: '参与团队设计辅导系统，', evidenceIds: [f.id]}
   if (mutation === 'missing_after_punctuation') segments[2] = {kind: 'fact', text: '开展设计。', evidenceIds: [f.id]}
-  if (mutation === 'consecutive') segments.splice(1, 0, {kind: 'optional_gap_clause', template: 'method', candidates: []})
+  if (mutation === 'consecutive') segments.splice(1, 0, {kind: 'optional_gap_clause', template: 'method'})
   expectCode(f.compile, 'WRITER_GAP_BOUNDARY_INVALID')
 })
 
-test.each(['foreign', 'number', 'ownership', 'not_source', 'category_wrong_template', 'guessed_problem'] as const)('rejects %s candidates without granting them evidence credit', mutation => {
-  const f = fixture(); addGap(f, mutation === 'guessed_problem' ? 'problem' : 'method')
-  const gap = f.written.paragraphs[0].segments[1]
-  if (gap.kind !== 'optional_gap_clause') throw new Error('invalid fixture')
-  gap.candidates = mutation === 'category_wrong_template' ? [{kind: 'design_deliverables'}]
-    : [{kind: 'source', evidenceId: mutation === 'foreign' ? 'other-scope' : f.id,
-      text: mutation === 'number' ? '95%' : mutation === 'ownership' ? '独立设计' : mutation === 'not_source' ? '金融风控' : '辅导能力设计'}]
-  expectCode(f.compile, 'WRITER_GAP_CANDIDATE_INVALID')
-})
-
-test('a source candidate stays a scoped suggestion and never expands claims', () => {
+test('legacy replay ignores gap suggestions and the provider schema excludes them', () => {
   const f = fixture(); addGap(f, 'method')
   const gap = f.written.paragraphs[0].segments[1]
-  if (gap.kind !== 'optional_gap_clause') throw new Error('invalid fixture')
-  gap.candidates = [{kind: 'source', text: '辅导能力设计', evidenceId: f.id}]
+  Object.assign(gap, {candidates: [{kind: 'source', text: '辅导能力设计', evidenceId: f.id}]})
+  expect(entrySegmentSchema.safeParse(gap).success).toBe(false)
   const compiled = f.compile()
-  expect(compiled.deliveryMarkdown).toContain('可参考“辅导能力设计”，须实际适用')
+  expect(compiled.deliveryMarkdown).not.toContain('可参考')
+  expect(compiled.completionDocument.blocks.flatMap(block => block.segments).find(segment => segment.kind === 'optional_gap_clause')).not.toHaveProperty('candidates')
   expect(compiled.artifact.claims.filter(claim => claim.outputPath === [...compiled.gapOutputPaths][0])[0].evidenceIds).toEqual([f.id])
 })
 
@@ -290,7 +279,7 @@ test('presentation guidance cannot silently remove otherwise useful gaps', () =>
   f.written.gapDecisions.push({element: 'problem', action: 'supplement', purpose: 'explain_key_action', contextEvidenceIds: [f.id], targetTaskIds: []})
   f.written.paragraphs.push({role: 'problem', segments: [
     {kind: 'fact', text: '参与团队形成辅导能力设计', evidenceIds: [f.id]},
-    {kind: 'optional_gap_clause', template: 'problem', candidates: []},
+    {kind: 'optional_gap_clause', template: 'problem'},
     {kind: 'fact', text: '。', evidenceIds: [f.id]},
   ]})
   const both = f.compile()
@@ -298,7 +287,7 @@ test('presentation guidance cannot silently remove otherwise useful gaps', () =>
   f.input.policy.outputLength.hardMax = (withProblemOnly.match(/[\u4e00-\u9fff]/gu) ?? []).length
   const compiled = f.compile()
   expect(compiled.deliveryMarkdown).toContain('实际业务问题')
-  expect(compiled.deliveryMarkdown).toContain('类别示例')
+  expect(compiled.deliveryMarkdown).toContain('填实际交付的设计产物名称')
   expect(compiled.gapOutputPaths.size).toBe(2)
   expect(compiled.artifact.markdown).toBe(both.artifact.markdown)
 })
@@ -310,7 +299,7 @@ test('a sourced missing metric endpoint compiles without promoting the blank to 
   f.written.gapDecisions = [{element: 'result', action: 'supplement', purpose: 'complete_existing_comparison', contextEvidenceIds: [f.id], targetTaskIds: []}]
   f.written.paragraphs[0].segments = [
     {kind: 'fact', text: '参与团队项目，完成率基线为63.02%', evidenceIds: [f.id]},
-    {kind: 'optional_gap_clause', template: 'metric_detail', candidates: [], metric: {
+    {kind: 'optional_gap_clause', template: 'metric_detail', metric: {
       evidenceId: f.id, object: '完成率', missing: 'value', before: '完成率从63.02%提升至', after: '',
     }},
     {kind: 'fact', text: '。', evidenceIds: [f.id]},
@@ -361,7 +350,7 @@ test('problem gap rejects a background fragment when sourced action is available
 
 test('problem action check does not force an action absent from all selected source facts', () => {
   const segments: EntrySegment[] = [{kind: 'fact', text: '在员工体验研究与方案阶段，围绕辅导系统规划', evidenceIds: ['background']},
-    {kind: 'optional_gap_clause', template: 'problem', candidates: []}, {kind: 'fact', text: '。', evidenceIds: ['background']}]
+    {kind: 'optional_gap_clause', template: 'problem'}, {kind: 'fact', text: '。', evidenceIds: ['background']}]
   const coverage = FIVE_ELEMENTS.map(element => ({element, status: element === 'problem' ? 'missing' as const : 'known' as const,
     evidenceIds: element === 'problem' ? [] : ['background']}))
   const issues = inspectEntrySkeleton({coverage, paragraphs: [{segments, text: projectFactSegments(segments), evidenceIds: ['background']}],
