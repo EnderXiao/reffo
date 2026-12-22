@@ -289,12 +289,18 @@ const substageForStage = (stage: GenerationJob['stage']) => stage === 'analysis'
 const guestGenerationRepositoryAdapter: Pick<GenerationJobRepository, 'claim' | 'renew' | 'patch' | 'commit' | 'stop' | 'quota'> = {
   claim: () => guestGenerationRepository.claim(),
   renew: job => guestGenerationRepository.renew(job),
-  patch: (owner, id, changes, guard) => guestGenerationRepository.patch(owner, id, {
-    ...changes,
-    ...(changes.stage ? {substage: changes.substage ?? substageForStage(changes.stage)} : {}),
-  }, guard),
+  patch: async (owner, id, changes, guard) => {
+    const current = await guestGenerationRepository.get(owner, id)
+    if (!current) return null
+    return guestGenerationRepository.patch(owner, id, {
+      ...changes,
+      result_revision: (current.result_revision ?? 0) + 1,
+      ...(changes.stage ? {substage: changes.substage ?? substageForStage(changes.stage)} : {}),
+    }, guard)
+  },
   commit: async (job, next) => guestGenerationRepository.patch(job.user_id, job.id, {
     stage: next.stage, substage: substageForStage(next.stage), payload: next.payload, status: next.status, history_id: null,
+    result_revision: (job.result_revision ?? 0) + 1,
   }),
   stop: async (userId, id, failure) => {
     const current = await guestGenerationRepository.get(userId, id)
@@ -304,6 +310,7 @@ const guestGenerationRepositoryAdapter: Pick<GenerationJobRepository, 'claim' | 
       substage: substageForStage(failure?.stage ?? current.stage),
       payload: failure?.payload ?? current.payload,
       error: failure?.error ?? null,
+      result_revision: (current.result_revision ?? 0) + 1,
     })
   },
   quota: async () => {},
