@@ -38,6 +38,19 @@ function recoverInvalidOptionalGapsAndSourceFacts(entry: EntryBrief, rejected: {
   const written = rejected.written
   const invalidGapIds = new Set(rejected.issues.flatMap(issue => issue.detailId && OPTIONAL_GAP_RECOVERY_CODES.has(issue.code)
     ? [issue.detailId] : []))
+  // A model can report a supplement decision without rendering its optional
+  // gap. This is a structural mismatch, but the safe result is to omit that
+  // isolated decision and retain the admitted source facts.
+  const renderedDetailIds = new Set(written.paragraphs.flatMap(paragraph => (paragraph.segments ?? []).flatMap(segment => {
+    if (segment.kind === 'optional_gap_clause') return segment.detailId ? [segment.detailId] : []
+    if (segment.kind === 'dependent_claim') return segment.parts.flatMap(part =>
+      part.kind === 'required_detail_gap' ? [part.detailId] : [])
+    return []
+  })))
+  const orphanSupplementIds = new Set(rejected.issues.some(issue => issue.subcode === 'DECISION_GAP_MISMATCH')
+    ? (written.detailAssessments ?? []).filter(detail => detail.decision === 'supplement'
+      && !renderedDetailIds.has(detail.detailId)).map(detail => detail.detailId)
+    : [])
   const sourceIssues = rejected.issues.filter(issue => SOURCE_FACT_RECOVERY_CODES.has(issue.code))
   const affectedEvidenceByParagraph = new Map<number, Set<string>>()
   for (const issue of sourceIssues) {
@@ -51,14 +64,14 @@ function recoverInvalidOptionalGapsAndSourceFacts(entry: EntryBrief, rejected: {
       affectedEvidenceByParagraph.set(index, affected)
     }
   }
-  if (!invalidGapIds.size && !affectedEvidenceByParagraph.size) return undefined
+  if (!invalidGapIds.size && !orphanSupplementIds.size && !affectedEvidenceByParagraph.size) return undefined
 
   const availableFacts = entry.facts.filter(fact => !entry.sourceUncertainties?.some(signal => signal.evidenceId === fact.evidenceId)
     || entry.informationRouting?.some(assertion => assertion.evidenceId === fact.evidenceId && assertion.resumeText))
-  const removedDetailIds = new Set<string>()
+  const removedDetailIds = new Set<string>(orphanSupplementIds)
   const changedUnits = new Set<string>()
   const paragraphs: WrittenEntry['paragraphs'] = []
-  let changed = false
+  let changed = orphanSupplementIds.size > 0
 
   for (const [paragraphIndex, paragraph] of written.paragraphs.entries()) {
     const affectedEvidence = affectedEvidenceByParagraph.get(paragraphIndex)

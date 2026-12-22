@@ -319,11 +319,11 @@ test.each(['ambiguous', 'context-only', 'missing-clause'] as const)('bounded rec
     write: async () => f.output,
     validate: candidate => compileEntryWriting({output: candidate, entryPlan: f.entryPlan, resume: f.input.resume, policy: f.input.policy}),
   })
+  const recovered = await run
   if (variant === 'missing-clause') {
-    await expect(run).rejects.toMatchObject({issues: expect.arrayContaining([expect.objectContaining({code: 'WRITER_DETAIL_INVALID',
-      subcode: 'DECISION_GAP_MISMATCH'})])})
+    expect(collectGaps(recovered.result.completionDocument).map(gap => gap.template)).toEqual(['method'])
+    expect(recovered.result.artifact.markdown).toContain(f.source.verbatimText)
   } else {
-    const recovered = await run
     expect(collectGaps(recovered.result.completionDocument).map(gap => gap.template)).toEqual(['method'])
     expect(recovered.result.artifact.markdown).toContain(f.source.verbatimText)
   }
