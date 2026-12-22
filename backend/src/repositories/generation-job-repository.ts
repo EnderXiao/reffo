@@ -368,7 +368,7 @@ export class GenerationJobRepository {
       const existing = !saved && db.query(`SELECT 1 FROM resume_histories WHERE user_id = ? AND id = ?
         AND json_type(process_result_json, '$.interview') = 'object'`).get(job.user_id, current.history_id)
       return decode(db.query(`UPDATE resume_generation_jobs SET interview_status = ?, interview_available_at = NULL,
-        interview_lease_token = NULL, updated_at = ? WHERE user_id = ? AND id = ? RETURNING *`)
+        interview_lease_token = NULL, result_revision = result_revision + 1, updated_at = ? WHERE user_id = ? AND id = ? RETURNING *`)
         .get(saved ? status : existing ? 'done' : 'unavailable', now, job.user_id, job.id) as GenerationJob)
     }).immediate()
   }
