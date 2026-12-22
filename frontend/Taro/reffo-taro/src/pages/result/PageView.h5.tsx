@@ -832,11 +832,10 @@ export default function PageView({
       return
     }
 
-    for (let index = RESULT_STAGES.length - 1; index >= 0; index -= 1) {
-      if (stageAvailability[RESULT_STAGES[index].key]) {
-        setStageIndex(index)
-        return
-      }
+    // 只自动回退到分析或简历，不自动跳到最后的面试建议；面试建议只由用户主动切换。
+    if (stageAvailability.resume) {
+      setStageIndex(1)
+      return
     }
 
     setStageIndex(0)

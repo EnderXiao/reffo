@@ -776,7 +776,7 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
         if (!history) throw new Error('游客结果暂不可用')
         const processResult = buildResultFromHistory(history)
         const context = buildContextFromHistory(history)
-        const progress = {...DONE_PROGRESS, ...task.progress, ...history.progress}
+        const progress = {...PENDING_PROGRESS, ...getDefaultProgress(processResult), ...history.progress, ...task.progress}
         const session: LatestResultSession = {
           result: processResult,
           context,
@@ -820,7 +820,7 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
         sessionSequenceRef.current = localSession.sessionSequence ?? 0
         setResult(localSession.result)
         setResultContext(localSession.context)
-        setProgress(localSession.progress ?? DONE_PROGRESS)
+        setProgress(localSession.progress ?? getDefaultProgress(localSession.result))
         setSaved(false)
         setSavedHistoryId(id)
         remoteHistoryIdRef.current = id
@@ -837,7 +837,7 @@ export function usePageModel(options: ResultPageModelOptions = {}): ResultPageVi
         setReturnCard(toHistoryCardItem(history))
         const processResult = buildResultFromHistory(history)
         const historyProgress = {
-          ...DONE_PROGRESS,
+          ...getDefaultProgress(processResult),
           ...history.progress,
         }
 
