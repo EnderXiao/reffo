@@ -191,6 +191,7 @@ export class GenerationJobRepository {
       const now = new Date().toISOString()
       const enqueueInterview = Boolean(history?.interview_task_version || next.interviewRecovery)
       return decode(db.query(`UPDATE resume_generation_jobs SET stage = ?, payload = ?, status = ?, history_id = ?,
+        result_revision = result_revision + 1,
         error = NULL, lease_token = ?, updated_at = ?,
         interview_status = CASE WHEN ? THEN COALESCE(interview_status, 'pending') ELSE interview_status END,
         interview_available_at = CASE WHEN ? AND interview_status IS NULL THEN ? ELSE interview_available_at END
