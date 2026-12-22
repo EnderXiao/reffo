@@ -4,8 +4,10 @@ import type { JobFitMap } from '@/v5/targeting/contracts'
 import type { JobTarget } from '@/v5/targeting/profile'
 import { targetingSelectionBasis } from '@/v5/targeting/fit'
 import { buildWritingFact } from '@/v5/writing/facts'
+import { editorialTerms, termOverlap } from '@/v5/writing/editorial'
 
-export const WRITING_FOCUS_VERSION = 'writing-focus-v1' as const
+export const WRITING_FOCUS_VERSION = 'writing-focus-v2' as const
+export const SUPPORTED_WRITING_FOCUS_VERSIONS = ['writing-focus-v1', WRITING_FOCUS_VERSION] as const
 export interface WritingFocus {
   focusId: string
   targetId: string
@@ -31,6 +33,118 @@ export type WritingFocusCoverage = { numerator: number; denominator: number }
 const priority = { core: 30, supporting: 12, optional: 4, unclear: 0 }
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16)
 const unique = (values: string[]) => [...new Set(values)].sort()
+const GENERIC_CJK_FOCUS_TERMS = new Set(['产品', '项目', '业务', '团队', '用户', '能力', '工作', '需求', '负责', '完成', '支持', '推动', '设计'])
+
+function cjkFocusTerms(text: string) {
+  const terms = new Set<string>()
+  for (const run of text.normalize('NFKC').match(/\p{Script=Han}+/gu) ?? []) {
+    for (const size of [2, 3]) for (let index = 0; index <= run.length - size; index += 1) {
+      const term = run.slice(index, index + size)
+      if (!GENERIC_CJK_FOCUS_TERMS.has(term)) terms.add(term)
+    }
+  }
+  return terms
+}
+
+function evidenceFocusOverlap(focus: WritingFocus, atom: EvidenceAtom) {
+  const targetTerms = editorialTerms(focus.title), targetPhrases = cjkFocusTerms(focus.title)
+  const sourceTerms = editorialTerms(atom.verbatimText), sourcePhrases = cjkFocusTerms(atom.verbatimText)
+  const wordOverlap = termOverlap(targetTerms, sourceTerms)
+  const phraseOverlap = termOverlap(targetPhrases, sourcePhrases)
+  return Math.min(8, wordOverlap + Math.min(4, phraseOverlap) * 0.5)
+}
+
+function focusBaseWeight(focus: WritingFocus) {
+  return priority[focus.priority] * (focus.selectionBasis === 'partial_practice' ? 0.75 : 1)
+}
+
+function evidenceFocusWeight(focus: WritingFocus, atom: EvidenceAtom) {
+  return focusBaseWeight(focus) * (1 + evidenceFocusOverlap(focus, atom) / 4)
+}
+
+function focusWeight(focus: WritingFocus, atoms: readonly EvidenceAtom[]) {
+  const overlap = Math.max(0, ...atoms
+    .filter(atom => focus.evidenceIds.includes(atom.evidenceId))
+    .map(atom => evidenceFocusOverlap(focus, atom)))
+  return focusBaseWeight(focus) * (1 + overlap / 4)
+}
+
+/** Allocate body facts by marginal JD value while respecting the project cap.
+ * A matching focus receives one strong selection credit. Further facts still
+ * compete on their actual relevance and source quality. */
+export function selectWritingEvidence(input: {
+  atoms: EvidenceAtom[]
+  focus: WritingFocus[]
+  projectScopeIds: ReadonlySet<string>
+  limit: number
+  projectLimit: number
+  seedEvidenceIds?: Iterable<string>
+  targetingScores?: ReadonlyMap<string, number>
+  compareAtoms: (a: EvidenceAtom, b: EvidenceAtom) => number
+}): string[] {
+  const atoms = [...input.atoms]
+  const focusGroups = new Map<string, Map<string, number>>()
+  const evidenceById = new Map(atoms.map(atom => [atom.evidenceId, atom]))
+  for (const focus of input.focus) {
+    const current = focusGroups.get(focus.coverageKey) ?? new Map<string, number>()
+    for (const id of focus.evidenceIds) {
+      const atom = evidenceById.get(id)
+      if (atom) current.set(id, Math.max(current.get(id) ?? 0, evidenceFocusWeight(focus, atom)))
+    }
+    focusGroups.set(focus.coverageKey, current)
+  }
+
+  const selected = new Set(input.seedEvidenceIds ?? [])
+  const coveredFocus = new Set<string>()
+  const selectedProjectScopes = new Set<string>()
+  const selectedScopeCounts = new Map<string, number>()
+  const coveredFacets = new Set<string>()
+  const scopeCap = Math.max(2, Math.ceil(input.limit / 3))
+  for (const id of selected) {
+    const atom = atoms.find(item => item.evidenceId === id)
+    if (!atom) continue
+    selectedScopeCounts.set(atom.sourceScopeId, (selectedScopeCounts.get(atom.sourceScopeId) ?? 0) + 1)
+    if (input.projectScopeIds.has(atom.sourceScopeId)) selectedProjectScopes.add(atom.sourceScopeId)
+    for (const [key, evidenceWeights] of focusGroups) if (evidenceWeights.has(id)) coveredFocus.add(key)
+    for (const facet of sourcePracticeFacets(atom)) coveredFacets.add(facet)
+  }
+
+  while (selected.size < input.limit) {
+    const candidates = atoms.filter(atom => {
+      if (selected.has(atom.evidenceId)) return false
+      if (input.projectScopeIds.has(atom.sourceScopeId) && !selectedProjectScopes.has(atom.sourceScopeId)
+        && selectedProjectScopes.size >= input.projectLimit) return false
+      return true
+    })
+    if (!candidates.length) break
+
+    const bounded = input.targetingScores ? candidates.filter(atom =>
+      (selectedScopeCounts.get(atom.sourceScopeId) ?? 0) < scopeCap) : candidates
+    const pool = bounded.length ? bounded : candidates
+    const marginalFocus = (atom: EvidenceAtom) => [...focusGroups].reduce((sum, [key, group]) =>
+      !coveredFocus.has(key) ? sum + (group.get(atom.evidenceId) ?? 0) : sum, 0)
+    const marginalFacets = (atom: EvidenceAtom) => sourcePracticeFacets(atom)
+      .filter(facet => !coveredFacets.has(facet)).length
+    const score = (atom: EvidenceAtom) => marginalFocus(atom) * 40
+      + marginalFacets(atom) * 4
+      + (input.targetingScores?.get(atom.evidenceId) ?? 0) * 0.5
+      + (selectedScopeCounts.get(atom.sourceScopeId) ? 0 : 2)
+      + (['result', 'deliverable'].includes(atom.claimType) ? 3 : 0)
+      + (atom.attributionLevel === 'owned' || atom.attributionLevel === 'drove' ? 1 : 0)
+
+    pool.sort((left, right) => score(right) - score(left)
+      || input.compareAtoms(left, right)
+      || left.sourceScopeId.localeCompare(right.sourceScopeId)
+      || left.evidenceId.localeCompare(right.evidenceId))
+    const chosen = pool[0]!
+    selected.add(chosen.evidenceId)
+    selectedScopeCounts.set(chosen.sourceScopeId, (selectedScopeCounts.get(chosen.sourceScopeId) ?? 0) + 1)
+    if (input.projectScopeIds.has(chosen.sourceScopeId)) selectedProjectScopes.add(chosen.sourceScopeId)
+    for (const [key, evidenceWeights] of focusGroups) if (evidenceWeights.has(chosen.evidenceId)) coveredFocus.add(key)
+    for (const facet of sourcePracticeFacets(chosen)) coveredFacets.add(facet)
+  }
+  return [...selected]
+}
 
 /** Internal selection facets describe source practice, never a qualification verdict. */
 export function sourcePracticeFacets(atom: EvidenceAtom): string[] {
@@ -88,7 +202,7 @@ export function buildWritingFocus(input: { resume: ResumeEvidenceBundle; targets
 /** Historical plans have no focus measurement, rather than an invented 100%. */
 export function measureWritingFocusCoverage(plan: Pick<V5ResumePlan, 'writingFocusVersion' | 'writingFocus' | 'primaryFocusIds'>,
   usedEvidenceIds: Iterable<string>): WritingFocusCoverage | null {
-  if (plan.writingFocusVersion !== WRITING_FOCUS_VERSION) return null
+  if (!plan.writingFocusVersion || !SUPPORTED_WRITING_FOCUS_VERSIONS.includes(plan.writingFocusVersion)) return null
   const used = new Set(usedEvidenceIds), primary = new Set(plan.primaryFocusIds ?? [])
   const groups = new Map<string, boolean>()
   for (const focus of plan.writingFocus ?? []) {
@@ -116,13 +230,13 @@ export function selectWritingProjectScopes(input: {
   const decisions: ScopeSelectionDecision[] = []
   const practiceGain = (item: typeof remaining[number]) => {
     if (!item.focuses.length) return 0
-    const weight = Math.max(...item.focuses.map(focus => priority[focus.priority] * (focus.selectionBasis === 'partial_practice' ? 0.75 : 1)))
+    const weight = Math.max(...item.focuses.map(focus => focusWeight(focus, item.atoms)))
     return new Set(item.atoms.flatMap(sourcePracticeFacets).filter(facet => !coveredFacets.has(facet))).size * weight
   }
-  const gain = (focuses: WritingFocus[]) => {
+  const gain = (focuses: WritingFocus[], atoms: readonly EvidenceAtom[]) => {
     const scores = new Map<string, number>()
     for (const focus of focuses) if (!covered.has(focus.coverageKey)) scores.set(focus.coverageKey,
-      Math.max(scores.get(focus.coverageKey) ?? 0, priority[focus.priority] * (focus.selectionBasis === 'partial_practice' ? 0.75 : 1)))
+      Math.max(scores.get(focus.coverageKey) ?? 0, focusWeight(focus, atoms)))
     return [...scores.values()].reduce((sum, value) => sum + value, 0)
   }
   while (remaining.length && selected.size < input.limit) {
@@ -132,13 +246,14 @@ export function selectWritingProjectScopes(input: {
       const distinct = remaining.filter(item => practiceGain(item) > 0)
       if (!distinct.length) break
       remaining.sort((a, b) => Number(distinct.includes(b)) - Number(distinct.includes(a))
+        || gain(b.focuses, b.atoms) - gain(a.focuses, a.atoms)
         || practiceGain(b) - practiceGain(a) || input.compareAtoms(a.atoms[0], b.atoms[0]))
     } else {
-      remaining.sort((a, b) => gain(b.focuses) + practiceGain(b) - gain(a.focuses) - practiceGain(a)
+      remaining.sort((a, b) => gain(b.focuses, b.atoms) + practiceGain(b) - gain(a.focuses, a.atoms) - practiceGain(a)
         || input.compareAtoms(a.atoms[0], b.atoms[0]) || a.scopeId.localeCompare(b.scopeId))
     }
     const next = remaining.shift()!
-    decisions.push({ scopeId: next.scopeId, disposition: 'selected', reason: gain(next.focuses) + practiceGain(next) > 0 ? 'incremental_coverage' : 'concrete_practice',
+    decisions.push({ scopeId: next.scopeId, disposition: 'selected', reason: gain(next.focuses, next.atoms) + practiceGain(next) > 0 ? 'incremental_coverage' : 'concrete_practice',
       focusIds: next.focuses.map(focus => focus.focusId), alternativeScopeIds: [] })
     selected.add(next.scopeId)
     for (const focus of next.focuses) covered.add(focus.coverageKey)

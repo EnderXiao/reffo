@@ -374,13 +374,13 @@ describe('deterministic duration, canonical judgments and rule-based scoring',()
     expect(checked.value!.narratives).toHaveLength(1)
     expect(checked.value!.narrativeDiagnostics!.recovery).toBe('recovered_from_supported_aspects')
   })
-  test('action-based selection excludes skill-only strengths and always preserves a practice boundary',()=>{
+  test('does not invent writing focus when actions have no matched job target',()=>{
     const f=createMatchFixture(), ledger=buildEditorialActionLedger(f)
     const focuses=actionWritingFocus(undefined,ledger,f.resume)!
-    expect(focuses.length).toBeGreaterThan(0)
-    expect(focuses.every(focus=>focus.limitation.trim().length>0)).toBe(true)
-    expect(focuses.every(focus=>!focus.evidenceIds.includes(f.skill.evidenceId))).toBe(true)
-    expect(focuses.some(focus=>focus.evidenceIds.includes(f.deliverable.evidenceId))).toBe(true)
+    expect(focuses).toEqual([])
+    const preserved = ledger.actions.find(action => action.operation === 'preserve_fact')
+    expect(preserved?.evidenceIds).toContain(f.deliverable.evidenceId)
+    expect(preserved?.evidenceIds).not.toContain(f.skill.evidenceId)
   })
   test('retains more than legacy prose quotas through the canonical cache JSON roundtrip',()=>{
     const fixture=createTargetingFixture()

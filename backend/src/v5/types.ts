@@ -437,7 +437,7 @@ export interface StrategyResolution {
 
 export interface V5ResumePlan {
   schemaVersion: V5SchemaVersion
-  writingFocusVersion?: 'writing-focus-v1'
+  writingFocusVersion?: 'writing-focus-v1' | 'writing-focus-v2'
   writingFocus?: import('@/v5/planning/writing-focus').WritingFocus[]
   primaryFocusIds?: string[]
   scopeSelectionDecisions?: import('@/v5/planning/writing-focus').ScopeSelectionDecision[]

@@ -197,12 +197,13 @@ User Prompt 会把服务器生成的阶段 payload 放在 `UNTRUSTED_INPUT_JSON`
 - 类型为确定性代码节点，不调用模型。当前 `planResolution` 正常来源是 `deterministic_primary`。
 - 输入是 evidence bundle、requirements、match result、P04 生效后的 profile/policy、targeting scores 和 writing focus。
 - 输出 `V5ResumePlan`，包含经历 scope 选择、章节结构、主岗位要求、证据选择和长度预算，之后通过计划校验门禁。
+- `writing-focus-v2` 在正文项目上限和业务正文预算内按岗位重点的边际覆盖选 scope，再从获准事实池中分配正文证据。组内每条事实按其与岗位重点的词语关联度单独评分；每个岗位重点在被覆盖后不再重复获得整组加分。既有工作经历保留时间线，正文预算的一部分先留给工作经历锚点，其余预算按岗位相关度、证据质量和实践多样性竞争。未选事实不会被当作已覆盖重点，项目数量仍受原策略上限约束。
 - 提示词为无。P05.md 和 P05R.md 是旧的模型计划提示词，不属于当前公共 release 主链。代码实现见 [planning](../src/v5/planning) 和 [workflow.ts](../src/v5/main/workflow.ts)。
 
 ### N9 P06C entry writer
 
-- 当前 Prompt 版本为 entry 变体 `5.7.0-p06c-entry-routed-v6-r22`。
-- 输入先由服务端根据 P05 计划生成 entry plan。每个 entry 按岗位、简历 scope 和章节分组，payload 提供准入 facts、同 scope gap context、source uncertainties、information routing、preparation topics、project identity、detail seeds、editorial/strategy actions、带已匹配事实范围的目标任务文本和长度/版面预算。岗位任务逐 entry 绑定到已匹配的简历事实；补充项锚点若对应任务，服务端会优先关联证据范围相符的岗位任务或待核实目标，并据此生成岗位专属提示。模型遗漏或误填关联时由服务端归一到有效关联，不能让无效扩展问题触发额外纠正轮次。外层还含写作策略、候选身份、岗位定向信息和必需 entry IDs。
+- 当前 Prompt 版本为 entry 变体 `5.7.0-p06c-entry-routed-v6-r24`。
+- 输入先由服务端根据 P05 计划生成 entry plan。每个 entry 按岗位、简历 scope 和章节分组，payload 提供准入 facts、同 scope gap context、source uncertainties、information routing、preparation topics、project identity、detail seeds、editorial/strategy actions、带已匹配事实范围的目标任务文本和长度/版面预算。岗位任务逐 entry 绑定到已匹配的简历事实；岗位焦点还会配对 P03 给出的源事实支撑方面，提示模型围绕该事实中的具体对象、动作、方法或交付组织描述。补充项锚点若对应任务，服务端会优先关联证据范围相符的岗位任务或待核实目标，并据此生成岗位专属提示；研究发现空位还需绑定研究相关的岗位重点，编译时会清除只关联到协作等无关重点的模型空位。模型遗漏或误填关联时由服务端归一到有效关联，不能让无效扩展问题触发额外纠正轮次。外层还含写作策略、候选身份、岗位定向信息和必需 entry IDs。
 - 模型输出 `contractVersion=entry-writing-v6` 和 `entries[]`。每条包含 coverage、detailAssessments、uncertaintyResolutions、actionReceipts 及 paragraphs/segments。业务经历由模型给出五要素 coverage，辅助条目由服务端按条目类型补齐。正文段落均需通过来源校验。
 - 提示词要求只用当前 entry 已准入 facts，保留数字、归属、阶段与限定条件；区分正文短空和面试准备主题；结果区分交付物、采纳和收益；不能把行动回执或准备事项伪装成已完成事实。
 - System Prompt 组合为 `core-writing.md + P06C-entry.md + output-entry.md`。完整阶段提示词见 [P06C-entry.md](../src/v5/prompts/P06C-entry.md)，输入构造见 [entries.ts](../src/v5/writing/entries.ts)。
@@ -252,7 +253,7 @@ User Prompt 会把服务器生成的阶段 payload 放在 `UNTRUSTED_INPUT_JSON`
 | P03 | [P03-targeted.md](../src/v5/prompts/P03-targeted.md) | `5.1.0-p03-job-fit-map-r17` |
 | P03R | [P03R-targeted.md](../src/v5/prompts/P03R-targeted.md) | `5.1.0-p03r-job-fit-map-repair-r18` |
 | P04 | [P04.md](../src/v5/prompts/P04.md) | `5.0.0-p04-strategy-resolution-r2` |
-| P06C | [P06C-entry.md](../src/v5/prompts/P06C-entry.md) | `5.7.0-p06c-entry-routed-v6-r22` |
+| P06C | [P06C-entry.md](../src/v5/prompts/P06C-entry.md) | `5.7.0-p06c-entry-routed-v6-r24` |
 | P10 | [P10.md](../src/v5/prompts/P10.md) | `5.1.0-p10-interview-links-v5-r16` |
 | P10R | [P10R.md](../src/v5/prompts/P10R.md) | `5.1.0-p10r-interview-links-v5-r16` |
 

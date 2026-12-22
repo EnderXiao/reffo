@@ -106,9 +106,25 @@ export function buildCompletionDocument(input: {
   }
   const document = createCompletionDocument({documentId, blocks, schemaVersion: input.schemaVersion})
   const validation = validateCompletionDocument(document)
-  if (!validation.ok || validateOmissionSafety(document).length
-    || serializeWithoutAllGapClauses(document) !== input.artifactMarkdown) throw new SupportedWritingError([
-    writingIssue('WRITER_PROJECTION_MISMATCH', 'entries', [], '编辑文档的结构或事实投影与最终 Artifact 不一致。'),
-  ])
+  const omissionIssues = validateOmissionSafety(document)
+  const projectionMatches = serializeWithoutAllGapClauses(document) === input.artifactMarkdown
+  if (!validation.ok || omissionIssues.length || !projectionMatches) {
+    const documentFailureDetails = validation.ok ? [] : [...new Set(validation.issues.map(issue => {
+      const blockIndex = blocks.findIndex(block => block.blockId === issue.blockId)
+      const block = blocks[blockIndex]
+      const shape = block?.segments.map((segment, index) =>
+        `${index}.${segment.kind}(${Object.keys(segment).sort().join('.')})`).join('|') ?? 'no_block'
+      return `${issue.code}@b${blockIndex}:${block?.kind ?? 'unknown'}:${shape}`
+    }))]
+    const causes = [
+      ...(!validation.ok ? [`document_invalid:${documentFailureDetails.join(',')}`] : []),
+      ...(omissionIssues.length ? [`omission_unsafe:${[...new Set(omissionIssues.map(issue => issue.code))].join(',')}`] : []),
+      ...(!projectionMatches ? ['fact_projection_mismatch'] : []),
+    ]
+    throw new SupportedWritingError([{
+      ...writingIssue('WRITER_PROJECTION_MISMATCH', 'entries', [], '编辑文档的结构或事实投影与最终 Artifact 不一致。'),
+      subcode: causes.join('+'),
+    }])
+  }
   return document
 }

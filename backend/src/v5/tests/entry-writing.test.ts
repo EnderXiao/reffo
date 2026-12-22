@@ -289,6 +289,44 @@ test('entry plan materializes server-owned research detail seeds from admitted r
     .toContainEqual(expect.objectContaining({detailKind: 'research_finding', anchorEvidenceIds: [source.evidenceId]}))
 })
 
+test('research practice does not create a required finding blank for an unrelated collaboration target', () => {
+  const f = fixture()
+  const source = f.input.resume.evidenceAtoms.find(atom => atom.claimType === 'deliverable')!
+  source.verbatimText = '参与用户访谈并分析问卷。'
+  source.normalizedClaim = source.verbatimText
+  f.input.targeting.profile.tasks[0]!.text = '协同内外部多种角色推动项目，体现项目推动力与主动性'
+  for (const target of f.input.targeting.targets) target.text = '协同内外部多种角色推动项目，体现项目推动力与主动性'
+  const plan = buildEntryWritingPlan({...f.input, base: buildWritingPlan(f.input)})
+  const entry = plan.entries.find(item => item.facts.some(fact => fact.evidenceId === source.evidenceId))!
+  expect(entry.targetTaskFocus?.some(task => task.text === f.input.targeting.profile.tasks[0]!.text)).toBe(true)
+  expect(entry.detailSeeds?.some(seed => seed.detailKind === 'research_finding')).toBe(false)
+})
+
+test('research practice remains eligible when the target explicitly calls for role-based needs research', () => {
+  const f = fixture()
+  const source = f.input.resume.evidenceAtoms.find(atom => atom.claimType === 'deliverable')!
+  source.verbatimText = '参与一线门店访谈并整理需求。'
+  source.normalizedClaim = source.verbatimText
+  f.input.targeting.profile.tasks[0]!.text = '面向督导、区域负责人、加盟商和店长开展需求调研'
+  const plan = buildEntryWritingPlan({...f.input, base: buildWritingPlan(f.input)})
+  const entry = plan.entries.find(item => item.facts.some(fact => fact.evidenceId === source.evidenceId))!
+  expect(entry.detailSeeds?.some(seed => seed.detailKind === 'research_finding')).toBe(true)
+})
+
+test('editorial focus carries the selected target-specific source aspect into the writer payload', () => {
+  const f = fixture()
+  const link = f.input.targeting.fit.links.find(item => item.targetId === 'job:task:t1')!
+  const evidenceId = link.evidenceIds[0]!
+  link.supportedAspects = [{text: '围绕用户需求分析提出产品方案建议', evidenceIds: [evidenceId]}]
+  const plan = buildEntryWritingPlan({...f.input, base: buildWritingPlan(f.input)})
+  const payload = entryWritingPayload(plan)
+  const focused = payload.entries.find(entry => entry.editorialFocus?.primaryTargets.some(target => target.targetId === 'job:task:t1'))
+  expect(focused?.editorialFocus?.primaryTargets).toHaveLength(1)
+  expect(focused?.editorialFocus?.primaryTargets).toContainEqual(expect.objectContaining({
+    targetId: 'job:task:t1', sourceFocusText: '围绕用户需求分析提出产品方案建议',
+  }))
+})
+
 test('research findings stay out of the fill-in queue when the research has no linked priority job target', () => {
   const f = fixture()
   const source = f.input.resume.evidenceAtoms.find(atom => atom.claimType === 'deliverable')!
@@ -358,6 +396,10 @@ test('entry task focus and completion hints follow the matched task text for eac
   finance.input.targeting.fit.narratives.forEach(narrative => {
     narrative.targetIds = narrative.targetIds.map(id => id === previousTaskId ? financeTaskId : id)
   })
+  const productLink = product.input.targeting.fit.links.find(link => link.targetId === previousTaskId)!
+  productLink.supportedAspects = [{text: '整理用户需求并形成产品方案', evidenceIds: [productLink.evidenceIds[0]!]}]
+  const financeLink = finance.input.targeting.fit.links.find(link => link.targetId === financeTaskId)!
+  financeLink.supportedAspects = [{text: '核验财务数据并识别经营风险', evidenceIds: [financeLink.evidenceIds[0]!]}]
 
   const build = (input: typeof product.input) => {
     const base = buildWritingPlan(input)
@@ -376,6 +418,10 @@ test('entry task focus and completion hints follow the matched task text for eac
   expect(financeTask.text).toBe(financeTaskText)
   expect(productEntry.editorialFocus?.primaryTargets.map(target => target.targetId)).toContain(previousTaskId)
   expect(financeEntry.editorialFocus?.primaryTargets.map(target => target.targetId)).toContain(financeTaskId)
+  expect(productEntry.editorialFocus?.primaryTargets.find(target => target.targetId === previousTaskId)?.sourceFocusText)
+    .toBe('整理用户需求并形成产品方案')
+  expect(financeEntry.editorialFocus?.primaryTargets.find(target => target.targetId === financeTaskId)?.sourceFocusText)
+    .toBe('核验财务数据并识别经营风险')
 
   const detail = {detailKind: 'research_finding' as const, targetTaskIds: [productTask.id]}
   const productHint = targetedGapHint(productEntry, detail, null, [productAnchor])!
@@ -434,7 +480,7 @@ test('versioned entry prompt uses strict segments and budgets metadata without i
   expect(old.promptVersion).toBe('5.1.0-p06c-supported-writer-r19')
   expect(next.manifest.promptFilePath).toBe('prompts/P06C-entry.md')
   expect(next.schema).toBe(entryWritingV6OutputSchema)
-  expect(next.promptVersion).toBe('5.7.0-p06c-entry-routed-v6-r22')
+  expect(next.promptVersion).toBe('5.7.0-p06c-entry-routed-v6-r24')
   expect(next.maxOutputTokens).toBe(7200)
   expect(entryWritingPayload(f.entryPlan).outputLength).toEqual(writingPayload(f.base).outputLength)
   expect(next.messages[0].content.length).toBeLessThan(11000)
@@ -444,7 +490,7 @@ test('versioned entry prompt uses strict segments and budgets metadata without i
   expect(next.messages[0].content).toContain('entry.targetTaskFocus')
   expect(next.messages[0].content).toContain('entry.targetInquiryFocus')
   expect(next.messages[0].content).toContain('entry.editorialFocus.primaryTargets')
-  expect(next.messages[0].content).toContain('primaryEvidenceId 中已有的对象、动作、方法或结果对应到岗位目标')
+  expect(next.messages[0].content).toContain('targetId、primaryEvidenceId 与可选 sourceFocusText 配对')
   expect(next.messages[0].content).toContain('targetFollowUpIds')
   expect(next.messages[0].content).toContain('research_sample')
   expect(next.messages[0].content).toContain('partial 关系只用 targetFollowUpIds')

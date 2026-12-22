@@ -1,4 +1,4 @@
-import { WRITING_FOCUS_VERSION, isWritingFocusPractice, measureWritingFocusCoverage, selectWritingProjectScopes, type WritingFocus } from '@/v5/planning/writing-focus'
+import { SUPPORTED_WRITING_FOCUS_VERSIONS, WRITING_FOCUS_VERSION, isWritingFocusPractice, measureWritingFocusCoverage, selectWritingEvidence, selectWritingProjectScopes, type WritingFocus } from '@/v5/planning/writing-focus'
 import { interviewDeliveryContradictions } from '@/v5/interview-delivery-boundaries'
 import { isInterviewerQuestion } from '@/v5/interview-question-direction'
 import { createHash } from 'node:crypto'
@@ -576,6 +576,34 @@ export function buildDeterministicV5ResumePlan(input: {
     if (kind !== 'project' && kind !== 'research') continue
     projectLikeByScope.set(atom.sourceScopeId, [...(projectLikeByScope.get(atom.sourceScopeId) ?? []), atom])
   }
+  const educationScopes = input.resume.timeline.filter(item => item.kind === 'education')
+  const eligibleSkills = input.resume.evidenceAtoms
+    .filter(atom => atom.claimType === 'skill'
+      && evidenceCatalog.assessments.get(atom.evidenceId)?.allowedUses.includes('skill_item'))
+    .sort(compareAtoms)
+  const reservedItems = Math.min(
+    Math.max(0, input.policy.hardTotalListItemMax - input.policy.targetBusinessBulletMin),
+    Math.min(2, educationScopes.length) + Math.min(3, eligibleSkills.length)
+  )
+  const preliminaryBusinessTarget = input.writingFocus === undefined ? 0 : Math.max(0, Math.min(
+    allEligibleBusiness.length,
+    input.policy.targetBusinessBulletTarget,
+    Math.max(input.policy.targetBusinessBulletMin, input.policy.hardTotalListItemMax - reservedItems)
+  ))
+  const workAtoms = allEligibleBusiness.filter(atom => ['experience', 'internship'].includes(timeline.get(atom.sourceScopeId)?.kind ?? ''))
+  const workAnchorCandidates = [...new Set(workAtoms.map(atom => atom.sourceScopeId))].map(scopeId =>
+    workAtoms.filter(atom => atom.sourceScopeId === scopeId).sort(compareAtoms)[0]!)
+  const workSeedLimit = Math.min(preliminaryBusinessTarget, Math.ceil(preliminaryBusinessTarget / 2),
+    workAnchorCandidates.length)
+  const workSeedEvidenceIds = input.writingFocus === undefined ? [] : selectWritingEvidence({
+    atoms: workAnchorCandidates,
+    focus: input.writingFocus,
+    projectScopeIds: new Set(),
+    limit: workSeedLimit,
+    projectLimit: 0,
+    targetingScores: input.targetingScores,
+    compareAtoms,
+  })
   const legacyProjectScopeIds = new Set([...projectLikeByScope]
     .map(([scopeId, atoms]) => ({
       scopeId,
@@ -594,12 +622,11 @@ export function buildDeterministicV5ResumePlan(input: {
     .map(item => item.scopeId))
   // The entry adapter retains safe same-scope practice across each kept work
   // history. Credit that actual pool before comparing additional projects.
-  const retainedWorkScopes = new Set(input.preserveWorkCoverage ? input.resume.timeline
-    .filter(scope => ['experience', 'internship'].includes(scope.kind)).map(scope => scope.scopeId) : [])
-  const initialWorkPractice = allEligibleBusiness.filter(atom => retainedWorkScopes.has(atom.sourceScopeId))
   const focusSelection = input.writingFocus !== undefined ? selectWritingProjectScopes({
-    scopes: projectLikeByScope, focus: input.writingFocus, retainedWorkEvidenceIds: initialWorkPractice.map(atom => atom.evidenceId),
-    retainedWorkAtoms: initialWorkPractice,
+    // Only the work anchors actually seeded into this body budget count as
+    // already covered. The rest of the source catalog must not suppress projects.
+    scopes: projectLikeByScope, focus: input.writingFocus, retainedWorkEvidenceIds: workSeedEvidenceIds,
+    retainedWorkAtoms: workSeedEvidenceIds.map(id => evidence.get(id)!).filter(Boolean),
     limit: input.policy.hardProjectMax, compareAtoms,
     softTarget: input.policy.projectSelectionPolicy === 'source_facets_v1' ? input.policy.projectSelectionTarget : undefined,
   }) : undefined
@@ -608,19 +635,10 @@ export function buildDeterministicV5ResumePlan(input: {
     const kind = timeline.get(atom.sourceScopeId)?.kind
     return (kind !== 'project' && kind !== 'research') || permittedProjectScopeIds.has(atom.sourceScopeId)
   })
-  const educationScopes = input.resume.timeline.filter(item => item.kind === 'education')
-  const eligibleSkills = input.resume.evidenceAtoms
-    .filter(atom => (
-      atom.claimType === 'skill'
-      && evidenceCatalog.assessments.get(atom.evidenceId)?.allowedUses.includes('skill_item')
-    ))
-    .sort(compareAtoms)
-  const reservedItems = Math.min(
-    Math.max(0, input.policy.hardTotalListItemMax - input.policy.targetBusinessBulletMin),
-    Math.min(2, educationScopes.length) + Math.min(3, eligibleSkills.length)
-  )
-  const duplicateWorkScopes = duplicateTimelineOnlyScopes(input.resume, new Set(eligibleBusiness.map(atom => atom.sourceScopeId)))
-  const scopeBriefCount = input.preserveWorkCoverage ? input.resume.timeline.filter(scope =>
+  const duplicateWorkScopes = input.preserveWorkCoverage
+    ? new Set<string>()
+    : duplicateTimelineOnlyScopes(input.resume, new Set(eligibleBusiness.map(atom => atom.sourceScopeId)))
+  const scopeBriefCount = input.writingFocus === undefined && input.preserveWorkCoverage ? input.resume.timeline.filter(scope =>
     !duplicateWorkScopes.has(scope.scopeId) && hasRenderableTimelineLine(scope, evidence)
     && !eligibleBusiness.some(atom => atom.sourceScopeId === scope.scopeId)
     && workScopeBrief(input.resume, scope.scopeId)).length : 0
@@ -629,6 +647,26 @@ export function buildDeterministicV5ResumePlan(input: {
     input.policy.targetBusinessBulletTarget - Math.min(scopeBriefCount, Math.max(0, input.policy.targetBusinessBulletTarget - 1)),
     Math.max(input.policy.targetBusinessBulletMin, input.policy.hardTotalListItemMax - reservedItems - scopeBriefCount)
   ))
+  let selectedBusinessIds: string[]
+  const selectedBusinessBulletBudgetByScope = new Map<string, number>()
+  if (input.writingFocus !== undefined) {
+    const projectScopeIds = new Set([...permittedProjectScopeIds].filter(scopeId =>
+      ['project', 'research'].includes(timeline.get(scopeId)?.kind ?? '')))
+    selectedBusinessIds = selectWritingEvidence({
+      atoms: eligibleBusiness,
+      focus: input.writingFocus,
+      projectScopeIds,
+      limit: businessTarget,
+      projectLimit: input.policy.hardProjectMax,
+      seedEvidenceIds: workSeedEvidenceIds,
+      targetingScores: input.targetingScores,
+      compareAtoms,
+    })
+    for (const id of selectedBusinessIds) {
+      const scopeId = evidence.get(id)!.sourceScopeId
+      selectedBusinessBulletBudgetByScope.set(scopeId, (selectedBusinessBulletBudgetByScope.get(scopeId) ?? 0) + 1)
+    }
+  } else {
   const anchorIds: string[] = []
   const anchorSet = new Set<string>()
   const selectedScopeCounts = new Map<string, number>()
@@ -650,14 +688,7 @@ export function buildDeterministicV5ResumePlan(input: {
       if (anchor && anchorSet.has(anchor.evidenceId)) reservedWorkAnchors.add(anchor.evidenceId)
     }
   }
-  if (input.writingFocus !== undefined) {
-    // Reserve a concrete anchor in each selected project before secondary detail
-    // consumes the remaining body budget. Project selection has already seen all scopes.
-    for (const scopeId of permittedProjectScopeIds) addAnchor(eligibleBusiness.find(atom => atom.sourceScopeId === scopeId))
-    for (const focus of input.writingFocus) {
-      if (!focus.evidenceIds.some(id => anchorSet.has(id))) addAnchor(eligibleBusiness.find(atom => focus.evidenceIds.includes(atom.evidenceId)))
-    }
-  } else if (input.targetingTaskEvidence?.size) {
+  if (input.targetingTaskEvidence?.size) {
     // Cover supported core tasks before generic legacy qualifications consume the budget.
     const groups = [...input.targetingTaskEvidence.values()].map(ids => eligibleBusiness.filter(atom => ids.includes(atom.evidenceId)))
       .filter(atoms => atoms.length).sort((left, right) => compareAtoms(left[0], right[0]))
@@ -691,8 +722,8 @@ export function buildDeterministicV5ResumePlan(input: {
     addAnchor(candidate)
   }
   const protectedClaimTypes = new Set<EvidenceAtom['claimType']>()
-  const targetedTaskGroups = input.writingFocus?.map(focus => focus.evidenceIds) ?? (input.targetingScores && input.targetingTaskEvidence
-    ? [...input.targetingTaskEvidence.values()] : [])
+  const targetedTaskGroups = input.targetingScores && input.targetingTaskEvidence
+    ? [...input.targetingTaskEvidence.values()] : []
   const ensureClaimType = (claimType: EvidenceAtom['claimType']) => {
     if (anchorIds.some(id => evidence.get(id)?.claimType === claimType)) {
       protectedClaimTypes.add(claimType)
@@ -742,7 +773,9 @@ export function buildDeterministicV5ResumePlan(input: {
     })
     .slice(0, enrichmentLimit)
     .map(atom => atom.evidenceId)
-  const selectedBusinessIds = [...anchorIds, ...enrichmentIds]
+  selectedBusinessIds = [...anchorIds, ...enrichmentIds]
+  for (const [scopeId, count] of selectedScopeCounts) selectedBusinessBulletBudgetByScope.set(scopeId, count)
+  }
   const selectedByScope = new Map<string, string[]>()
   for (const evidenceId of selectedBusinessIds) {
     const atom = evidence.get(evidenceId)!
@@ -753,7 +786,7 @@ export function buildDeterministicV5ResumePlan(input: {
     .filter(item => ['experience', 'internship', 'project', 'research'].includes(item.kind))
     .map(item => {
       const selectedEvidenceIds = selectedByScope.get(item.scopeId) ?? []
-      const bulletBudget = selectedScopeCounts.get(item.scopeId) ?? 0
+      const bulletBudget = selectedBusinessBulletBudgetByScope.get(item.scopeId) ?? 0
       const isWork = item.kind === 'experience' || item.kind === 'internship'
       const hasVerifiedTimeline = hasRenderableTimelineLine(item, evidence)
       const treatment: V5ResumePlan['scopePlans'][number]['treatment'] = duplicateScopes.has(item.scopeId) ? 'omit' : isWork
@@ -912,7 +945,7 @@ export function validateV5ResumePlan(input: {
     }))
   }
   const allSelected = selectedPlanEvidence(input.plan)
-  if (input.plan.writingFocusVersion === WRITING_FOCUS_VERSION) {
+  if (input.plan.writingFocusVersion && SUPPORTED_WRITING_FOCUS_VERSIONS.includes(input.plan.writingFocusVersion)) {
     const focuses = input.plan.writingFocus ?? [], ids = new Set(focuses.map(focus => focus.focusId))
     if (!input.plan.writingFocus || !input.plan.primaryFocusIds || !input.plan.scopeSelectionDecisions
       || ids.size !== focuses.length || input.plan.primaryFocusIds.some(id => !ids.has(id))
@@ -935,7 +968,7 @@ export function validateV5ResumePlan(input: {
     }
   } else if (input.plan.writingFocus || input.plan.primaryFocusIds || input.plan.scopeSelectionDecisions) {
     issues.push(issue({code: 'WRITING_FOCUS_INVALID', outputPath: 'writingFocusVersion',
-      message: '写作主线字段缺少受支持的版本。', expectedConstraint: '新主线字段须使用 writing-focus-v1'}))
+      message: '写作主线字段缺少受支持的版本。', expectedConstraint: '新主线字段须使用 writing-focus-v1 或 writing-focus-v2'}))
   }
   for (const evidenceId of allSelected) {
     const atom = evidence.get(evidenceId)

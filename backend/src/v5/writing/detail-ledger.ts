@@ -174,10 +174,23 @@ function linkedInquiryTargetsForDetail(entry: EntryBrief, detail: Pick<DetailAss
   return (entry.targetInquiryFocus ?? []).filter(target => target.evidenceIds.some(id => anchors.has(id)))
 }
 
-export function bindDetailTaskFocus<T extends Pick<DetailAssessment, 'targetTaskIds' | 'anchorEvidenceIds' | 'decision'>>(
+const RESEARCH_RELEVANCE_PATTERN = /研究|调研|访谈|问卷|竞品分析|用户洞察|市场洞察|客户洞察|需求洞察|体验评估|用户体验|体验优化|用户反馈|客户反馈|市场反馈|数据分析|指标监控|行为分析|用户行为|客户行为|消费者行为|用户需求|客户需求|用户痛点|客户痛点|市场趋势|竞争格局|财务数据|经营风险|问题分析|根因分析|(?:用户|客户|市场|需求|经营|行为|数据|体验)分析/u
+const isResearchRelevantTarget = (target: {text: string; unprovenAspect?: string}) =>
+  RESEARCH_RELEVANCE_PATTERN.test(`${target.text} ${target.unprovenAspect ?? ''}`)
+
+export function hasResearchRelevantFocus(entry: EntryBrief, evidenceIds: readonly string[], targetIds?: readonly string[]) {
+  const anchors = new Set(evidenceIds)
+  return [...(entry.targetTaskFocus ?? []), ...(entry.targetInquiryFocus ?? [])].some(target =>
+    ['core', 'supporting'].includes(target.priority) && (!targetIds || targetIds.includes(target.id)) && isResearchRelevantTarget(target)
+      && target.evidenceIds.some(id => anchors.has(id)))
+}
+
+export function bindDetailTaskFocus<T extends Pick<DetailAssessment, 'targetTaskIds' | 'anchorEvidenceIds' | 'decision'>
+  & Partial<Pick<DetailAssessment, 'detailKind'>>>(
   entry: EntryBrief, detail: T,
 ): T {
-  const linkedTasks = linkedTasksForDetail(entry, detail).filter(task => task.relation !== 'partial')
+  const linkedTasks = linkedTasksForDetail(entry, detail).filter(task => task.relation !== 'partial'
+    && (detail.detailKind !== 'research_finding' || isResearchRelevantTarget(task)))
   const retainedIds = detail.targetTaskIds.filter(id => linkedTasks.some(task => task.id === id))
   if (detail.decision !== 'supplement') return {...detail, targetTaskIds: retainedIds}
   if (retainedIds.length) return {...detail, targetTaskIds: retainedIds}
@@ -188,10 +201,12 @@ export function bindDetailTaskFocus<T extends Pick<DetailAssessment, 'targetTask
   return {...detail, targetTaskIds: task ? [task.id] : []}
 }
 
-export function bindDetailFollowUpFocus<T extends Pick<DetailAssessment, 'targetFollowUpIds' | 'anchorEvidenceIds' | 'decision'>>(
+export function bindDetailFollowUpFocus<T extends Pick<DetailAssessment, 'targetFollowUpIds' | 'anchorEvidenceIds' | 'decision'>
+  & Partial<Pick<DetailAssessment, 'detailKind'>>>(
   entry: EntryBrief, detail: T,
 ): T {
-  const linkedTargets = linkedInquiryTargetsForDetail(entry, detail).filter(target => target.kind !== 'task' || target.relation === 'partial')
+  const linkedTargets = linkedInquiryTargetsForDetail(entry, detail).filter(target => (target.kind !== 'task' || target.relation === 'partial')
+    && (detail.detailKind !== 'research_finding' || isResearchRelevantTarget(target)))
   const retainedIds = (detail.targetFollowUpIds ?? []).filter(id => linkedTargets.some(target => target.id === id))
   if (detail.decision !== 'supplement') return {...detail, targetFollowUpIds: retainedIds}
   if (retainedIds.length) return {...detail, targetFollowUpIds: retainedIds}
@@ -218,6 +233,7 @@ function hasLinkedMatchExpansionTarget(entry: EntryBrief, detail: DetailAssessme
 function unjustifiedResearchOmission(entry: EntryBrief, seed: DetailSeed, detail: DetailAssessment, details: DetailAssessment[]) {
   if (seed.detailKind !== 'research_finding' || seed.contextCompleteness !== 'complete' || !entry.gapContextComplete
     || detail.sourceState !== 'missing' || detail.decision !== 'omit' || detail.answerEvidenceIds.length
+    || !hasResearchRelevantFocus(entry, seed.anchorEvidenceIds)
     || !linkedTasksForDetail(entry, detail).length && !linkedInquiryTargetsForDetail(entry, detail).length
     && !(detail.targetFollowUpIds ?? []).some(id => entry.targetInquiryFocus?.some(target => target.id === id))) return false
   const practice = entry.facts.filter(fact => seed.anchorEvidenceIds.includes(fact.evidenceId))
@@ -262,30 +278,81 @@ const GAP_HINT_ACTIONS: Record<DetailAssessment['detailKind'], string> = {
   research_finding: '补充一项实际研究发现', research_sample: '补充实际调研对象或岗位范围',
 }
 
+function researchSourceContext(entry: EntryBrief, anchorEvidenceIds: readonly string[]) {
+  const anchors = new Set(anchorEvidenceIds)
+  const source = entry.facts.find(fact => anchors.has(fact.evidenceId))?.text.trim()
+  if (!source) return undefined
+  const clauses = source.split(/(?<=[，；。！？!?;])/u)
+  let context = ''
+  for (const clause of clauses) {
+    if (context.length + clause.length > 56) break
+    context += clause
+  }
+  return (context || source.slice(0, 56)).replace(/[；;。！？!?]+/gu, '，')
+    .replace(/[\r\n\u2028\u2029<>`【】]/gu, ' ').replace(/\s+/gu, ' ')
+    .replace(/，+/gu, '，').replace(/^，|，$/gu, '').trim().slice(0, 56)
+}
+
 /** Replace generic gap copy only when the assessment names a task linked to this entry. */
 export function targetedGapHint(entry: EntryBrief, detail: Pick<DetailAssessment, 'detailKind' | 'targetTaskIds' | 'targetFollowUpIds'>,
   metric?: {missing: 'value' | 'unit' | 'month'} | null, anchorEvidenceIds: readonly string[] = []) {
   const priorityRank = {core: 0, supporting: 1, optional: 2, unclear: 3}
   const relationRank = {direct: 0, transferable: 1, partial: 2}
   const task = entry.targetTaskFocus?.filter(item => detail.targetTaskIds.includes(item.id)
+    && (detail.detailKind !== 'research_finding' || isResearchRelevantTarget(item))
     && (!anchorEvidenceIds.length || item.evidenceIds.some(id => anchorEvidenceIds.includes(id))))
     .sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority]
       || relationRank[a.relation] - relationRank[b.relation]
       || a.id.localeCompare(b.id))[0]
-  const inquiry = entry.targetInquiryFocus?.filter(item => (detail.targetFollowUpIds ?? []).includes(item.id))
+  const inquiry = entry.targetInquiryFocus?.filter(item => (detail.targetFollowUpIds ?? []).includes(item.id)
+    && (detail.detailKind !== 'research_finding' || isResearchRelevantTarget(item))
+    && (!anchorEvidenceIds.length || item.evidenceIds.some(id => anchorEvidenceIds.includes(id))))
     .sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority] || a.id.localeCompare(b.id))[0]
   const focusItem = task ?? inquiry
-  const focus = focusItem?.text.replace(/[\r\n<>`【】“”‘’「」]/gu, ' ').replace(/[。！？!?；;].*$/u, '').replace(/\s+/gu, ' ').trim().slice(0, 48)
+  const focus = (focusItem?.unprovenAspect || focusItem?.text)?.replace(/[\r\n<>`【】“”‘’「」]/gu, ' ')
+    .replace(/[。！？!?；;].*$/u, '').replace(/\s+/gu, ' ').trim().slice(0, 48)
   if (!focusItem || !focus) return undefined
   const action = detail.detailKind === 'metric_detail' && metric
     ? `补上这项对比中缺失的${({value: '数值', unit: '单位', month: '月份'} as const)[metric.missing]}`
     : GAP_HINT_ACTIONS[detail.detailKind]
+  const sourceContext = detail.detailKind === 'research_finding' ? researchSourceContext(entry, anchorEvidenceIds) : undefined
+  if (sourceContext) {
+    const context = `「${sourceContext}」中的实际研究发现`
+    if (task?.relation === 'partial') return `补充${context}，说明这项经历与“${focus}”任务的联系及可复用部分。`
+    if (task?.relation === 'transferable') return `补充${context}，说明它如何迁移到“${focus}”任务。`
+    if (!task && inquiry) return `补充${context}，说明它与“${focus}”要求的实际联系及覆盖范围，便于判断该经历与岗位的相关性。`
+    return `补充${context}，说明它如何回应“${focus}”岗位要求。`
+  }
   const lead = action
   const relation = task?.relation
   if (relation === 'partial') return `${lead}，说明这项经历与“${focus}”任务的联系及可复用部分。`
   if (relation === 'transferable') return `${lead}，说明这项经验如何迁移到“${focus}”任务。`
   if (!task && inquiry) return `${lead}，补充它与“${focus}”要求的实际联系及覆盖范围，便于判断该经历与岗位的相关性。`
-  return `${lead}，说明这项信息如何支撑“${focus}”这一岗位任务。`
+  return `${lead}，说明这项信息与“${focus}”岗位要求的实际联系。`
+}
+
+/** Remove model-created research blanks that only borrow a non-research task link. */
+export function removeUnrelatedResearchGaps(entry: EntryBrief, written: WrittenEntry): WrittenEntry {
+  const gapIds = new Set((written.detailAssessments ?? []).filter(detail => detail.detailKind === 'research_finding'
+    && detail.decision === 'supplement'
+    && !hasResearchRelevantFocus(entry, detail.anchorEvidenceIds, [...detail.targetTaskIds, ...(detail.targetFollowUpIds ?? [])])
+    && written.paragraphs.some(paragraph => paragraph.segments?.some(segment => segment.kind === 'optional_gap_clause'
+      && segment.template === 'research_finding' && segment.detailId === detail.detailId)))
+    .map(detail => detail.detailId))
+  if (!gapIds.size) return written
+  const paragraphs = written.paragraphs.map(paragraph => {
+    if (!paragraph.segments?.some(segment => segment.kind === 'optional_gap_clause' && segment.detailId && gapIds.has(segment.detailId))) return paragraph
+    const segments = normalizeOptionalGapPunctuation(paragraph.segments.filter(segment =>
+      segment.kind !== 'optional_gap_clause' || !segment.detailId || !gapIds.has(segment.detailId)))
+    return {...paragraph, segments, text: projectFactSegments(segments), evidenceIds: segmentEvidenceIds(segments)}
+  })
+  return {...written, paragraphs,
+    detailAssessments: written.detailAssessments?.map(detail => gapIds.has(detail.detailId) ? {...detail,
+      targetTaskIds: [], targetFollowUpIds: [], expressionState: 'not_used' as const, decision: 'omit' as const,
+      reason: '当前岗位重点未涉及研究发现，保留已有研究实践，不追问与岗位无关的发现。'} : detail),
+    actionReceipts: written.actionReceipts?.map(receipt => ({...receipt,
+      detailIds: receipt.detailIds.filter(id => !gapIds.has(id))})),
+  }
 }
 
 /** This only catches an answer explicitly declaring its own dimension undocumented. */
@@ -343,8 +410,10 @@ export function buildDetailSeeds(entry: EntryBrief, atoms: readonly EvidenceAtom
     .filter(({fact, atom}) => /用户研究|用户调研|门店调研|问卷|访谈|行为分析|用户共创/u.test(`${fact.text} ${atom?.verbatimText ?? ''}`))
     .flatMap(({atom}) => atom ? [atom] : [])
   const relatedEvidenceIds = new Set([
-    ...(entry.targetTaskFocus ?? []).filter(target => ['core', 'supporting'].includes(target.priority)).flatMap(target => target.evidenceIds),
-    ...(entry.targetInquiryFocus ?? []).filter(target => ['core', 'supporting'].includes(target.priority)).flatMap(target => target.evidenceIds),
+    ...(entry.targetTaskFocus ?? []).filter(target => ['core', 'supporting'].includes(target.priority)
+      && isResearchRelevantTarget(target)).flatMap(target => target.evidenceIds),
+    ...(entry.targetInquiryFocus ?? []).filter(target => ['core', 'supporting'].includes(target.priority)
+      && isResearchRelevantTarget(target)).flatMap(target => target.evidenceIds),
   ])
   const researchAnchors = (entry.section === 'research' ? practice : researchPractice)
     .filter(atom => relatedEvidenceIds.has(atom.evidenceId))

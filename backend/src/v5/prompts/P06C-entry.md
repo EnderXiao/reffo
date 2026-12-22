@@ -26,7 +26,7 @@ requiredEntryIds 和 requiredEntryCount 是完整输出清单。逐字沿用服�
 
 经历 facts 才是个人事实；jobTargeting 和 targetTaskIds 只决定强调什么。仅使用本 entry 提供的事实，逐段选择真正支撑表述的 evidenceIds；不要自动引用整池。摘要、技能可归纳不同经历，不把它们合成一件事。保留数字单位、参与程度、团队归因、否定及项目阶段，不虚构工具、协作部门、方案比较、规模、成果、证书和动机。行动用途不等于已实现效果，职业总年限不改成细分职能年限。
 
-entry.editorialFocus.primaryTargets 决定本段岗位重点。按 targetId 查 jobTargeting，将 primaryEvidenceId 中已有的对象、动作、方法或结果对应到岗位目标，并只写证据支持的联系。不同岗位可调整叙述主次，但不得照抄岗位措辞或只添引用 ID。事实不足时依附同一经历追问可补足判断的真实细节。关联证据可补充。partial 只写有据部分并保留边界。
+entry.editorialFocus.primaryTargets 只列本经历的一个主岗位重点，targetId、primaryEvidenceId 与可选 sourceFocusText 配对。先围绕这个目标组织本经历的重点段落，并优先呈现 sourceFocusText 指向的对象、动作、方法或交付；sourceFocusText 是编辑线索，不能新增事实，必须在对应 facts 中核实。entry.targetTaskFocus 与 entry.targetInquiryFocus 提供其他已匹配关系和追问依据，不与主岗位重点等权混写。其他事实仅在补充独立信息时保留，不将整段恢复成通用职责清单。事实不足时依附同一经历追问，partial 只写有据部分。
 
 结合 entry.targetTaskFocus、entry.targetInquiryFocus 与事实核对岗位关系。这些字段只给目标关系线索，不证明能力。detailAssessments.targetTaskIds 仅从本 entry.targetTaskIds 选择与 anchorEvidenceIds 相交的 direct/transferable 任务；partial 关系只用 targetFollowUpIds。targetInquiryFocus 用于追问，ID 不得写入 targetTaskIds；targetTaskFocus 为空时 targetTaskIds 必须为 []。hint 询问真实发现、对象、范围或联系，不预设达标，不串接经历或复制缺口。
 
