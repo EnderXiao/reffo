@@ -1163,13 +1163,18 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
 
     try {
       // Landing must analyze the resume explicitly selected in the onboarding deck.
+      let resolvedSourceResume = latestSourceResume
+      if (!isLandingFlow && !resolvedSourceResume?.resumeMarkdown.trim()) {
+        await loadLatestSourceResume({force: true})
+        resolvedSourceResume = useSourceResumeStore.getState().latestSourceResume
+      }
       const resumeMarkdown = isLandingFlow
         ? landingResume?.markdown.trim() || ''
-        : latestSourceResume?.resumeMarkdown.trim() ||
+        : resolvedSourceResume?.resumeMarkdown.trim() ||
           workspaceSourceResume.trim() ||
           resumeUploadState.markdown.trim()
       const resumeParseId = isLandingFlow ? landingResume?.parseId
-        : latestSourceResume?.resumeMarkdown.trim() ? latestSourceResume.parseId ?? undefined
+        : resolvedSourceResume?.resumeMarkdown.trim() ? resolvedSourceResume.parseId ?? undefined
         : resumeUploadState.markdown.trim() === resumeMarkdown ? resumeUploadState.parseId : undefined
       const jdParseId = jobDescriptionState.parseId || (isLandingFlow ? landingJob?.parseId : undefined)
       const parseTrace = {
@@ -1186,10 +1191,10 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
         buildGenerationState({
           latestSourceResumeTitle: isLandingFlow
             ? landingResume?.title
-            : latestSourceResume?.title,
+            : resolvedSourceResume?.title,
           fallbackResumeFileName: isLandingFlow
             ? landingResume?.fileName
-            : latestSourceResume?.originalFileName,
+            : resolvedSourceResume?.originalFileName,
           jobDescriptionState,
           cardSeed: generationSeed,
         }),
