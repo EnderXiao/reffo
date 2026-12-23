@@ -42,7 +42,7 @@ test.each(['valid', 'corrected_number', 'uncorrected_number', 'editorial_cleanup
         unprovenAspects: [{text: '目标业务环境', reason: '尚未提供相同业务环境的实践。'}],
         roleBoundary: '团队参与。', supportRelation: 'domain_transfer',
       })), narratives: [], questions: [] }
-    } else if (version === '5.7.0-p06c-entry-routed-v6-r24') {
+    } else if (version === '5.7.0-p06c-entry-routed-v6-r25') {
       const writerCall = versions.filter(v => v.includes('-p06c-')).length
       if (writerCall === 1) expect(input.onContentDelta).toBeFunction()
       expect(input.maxOutputTokens).toBe(7200)

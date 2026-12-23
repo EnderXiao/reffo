@@ -39,7 +39,7 @@ import { detailAssessmentSchema, uncertaintyResolutionSchema, entryCoverageSchem
 
 export const ENTRY_WRITING_POLICY = 'entry-writing-v6' as const
 export const SKELETON_POLICY_VERSION = 'five-element-cloze-v4' as const
-const ENTRY_FOCUS_TARGET_LIMIT = 1
+const ENTRY_FOCUS_TARGET_LIMIT = 2
 const ENTRY_FOCUS_CANDIDATE_LIMIT = 2
 const ENTRY_FOCUS_PRIORITY = {core: 0, supporting: 1, optional: 2, unclear: 3} as const
 const ENTRY_FOCUS_RELATION = {direct: 0, transferable: 1, partial: 2} as const
@@ -679,8 +679,10 @@ export function buildEntryWritingPlan(input: {
             - Math.max(...a.evidenceIds.map(id => targetAspectScore(a.id, id) * 3 + (targetedEvidenceScores.get(id) ?? 0) + factQuality(id)))
           || a.id.localeCompare(b.id))
       const primaryTargets: EntryEditorialFocus['primaryTargets'] = []
+      const usedFocusEvidenceIds = new Set<string>()
       for (const target of objectives) {
-        const primaryEvidenceId = [...target.evidenceIds].sort((a, b) =>
+        const availableEvidenceIds = target.evidenceIds.filter(id => !usedFocusEvidenceIds.has(id))
+        const primaryEvidenceId = [...availableEvidenceIds].sort((a, b) =>
           targetAspectScore(target.id, b) * 3 + (targetedEvidenceScores.get(b) ?? 0) + factQuality(b)
             - (targetAspectScore(target.id, a) * 3 + (targetedEvidenceScores.get(a) ?? 0) + factQuality(a))
             || a.localeCompare(b))[0]
@@ -691,6 +693,7 @@ export function buildEntryWritingPlan(input: {
           relation: target.relation, primaryEvidenceId,
           supportingEvidenceIds: target.evidenceIds.filter(id => id !== primaryEvidenceId),
           ...(sourceFocusText ? {sourceFocusText} : {})})
+        usedFocusEvidenceIds.add(primaryEvidenceId)
         if (primaryTargets.length >= ENTRY_FOCUS_TARGET_LIMIT) break
       }
       if (primaryTargets.length) {

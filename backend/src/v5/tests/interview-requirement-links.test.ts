@@ -99,6 +99,10 @@ describe('explicit interview story requirement links', () => {
         claimType: 'other' as const, qualifiers: [], numericAtoms: [], riskFlags: [] }
     })
     f.result.resumeEvidenceBundle.evidenceAtoms.push(...atoms)
+    f.result.artifact.claims.push(...atoms.slice(0, 6).map((atom, index) => ({
+      ...f.result.artifact.claims[0]!, claimId: `delivered-case-${index}`, outputPath: `experience.case.bullets[${index}]`,
+      outputText: atom.verbatimText, evidenceIds: [atom.evidenceId],
+    })))
     expect(deriveInterviewCaseGroups(f.result.resumeEvidenceBundle).filter(group => group.title.includes('项目'))).toHaveLength(2)
     f.story.evidenceIds = atoms.slice(0, 6).map(atom => atom.evidenceId)
     f.story.requirementLinks![0]!.evidenceIds = [...f.story.evidenceIds]
@@ -131,7 +135,7 @@ describe('explicit interview story requirement links', () => {
   test('P10 and repair use the same explicit association and selective-topic contract', () => {
     for (const component of ['P10', 'P10R'] as const) {
       const compiled = compileV5Prompt({ component, envelope: { payload: {} } })
-      expect(compiled.promptVersion).toContain('interview-links-v5-r18')
+      expect(compiled.promptVersion).toContain('delivered-evidence-v6-r19')
       const prompt = compiled.messages.map(message => message.content).join('\n')
       expect(prompt).toContain('根键固定为 schemaVersion、questions、storyRecommendations、followUpQuestions')
       expect(prompt).toContain('由候选人向面试官提出')

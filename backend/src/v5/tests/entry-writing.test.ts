@@ -321,10 +321,41 @@ test('editorial focus carries the selected target-specific source aspect into th
   const plan = buildEntryWritingPlan({...f.input, base: buildWritingPlan(f.input)})
   const payload = entryWritingPayload(plan)
   const focused = payload.entries.find(entry => entry.editorialFocus?.primaryTargets.some(target => target.targetId === 'job:task:t1'))
-  expect(focused?.editorialFocus?.primaryTargets).toHaveLength(1)
+  expect(focused?.editorialFocus?.primaryTargets.length).toBeGreaterThanOrEqual(1)
+  expect(focused?.editorialFocus?.primaryTargets.length).toBeLessThanOrEqual(2)
   expect(focused?.editorialFocus?.primaryTargets).toContainEqual(expect.objectContaining({
     targetId: 'job:task:t1', sourceFocusText: '围绕用户需求分析提出产品方案建议',
   }))
+})
+
+test('editorial focus can give one experience two complementary targets with distinct primary facts', () => {
+  const f = fixture()
+  const firstFact = f.input.resume.evidenceAtoms.find(atom => atom.claimType === 'deliverable')!
+  const secondFact: EvidenceAtom = {...firstFact, evidenceId: 'second-editorial-focus-fact', claimType: 'action',
+    verbatimText: '拆解门店反馈并制定任务优先级。', normalizedClaim: '拆解门店反馈并制定任务优先级。',
+    sourceSpan: {start: 30000, end: 30015}}
+  f.input.resume.evidenceAtoms.push(secondFact)
+  f.input.resume.timeline.find(scope => scope.scopeId === firstFact.sourceScopeId)!.evidenceIds.push(secondFact.evidenceId)
+  const sourceScopePlan = f.input.plan.scopePlans.find(scope => scope.scopeId === firstFact.sourceScopeId)!
+  sourceScopePlan.selectedEvidenceIds.push(secondFact.evidenceId)
+  sourceScopePlan.bulletBudget = 2
+
+  const secondTask = {...f.input.targeting.profile.tasks[0]!, id: 'job:task:t2',
+    text: '门店反馈分析与任务优先级管理', priority: 'supporting' as const}
+  f.input.targeting.profile.tasks.push(secondTask)
+  f.input.targeting.targets.push({id: secondTask.id, kind: 'task', text: secondTask.text, basis: 'explicit',
+    priority: secondTask.priority, taskIds: [secondTask.id], requirementIds: []})
+  f.input.targeting.fit.links.push({targetId: secondTask.id, status: 'direct', evidenceIds: [secondFact.evidenceId],
+    similarity: '直接涉及门店反馈与优先级。', difference: '', expressionAngle: '突出反馈拆解与任务排序。'})
+
+  const base = buildWritingPlan(f.input)
+  const plan = buildEntryWritingPlan({...f.input, base})
+  const entry = plan.entries.find(item => item.scopeId === firstFact.sourceScopeId
+    && item.facts.some(fact => fact.evidenceId === secondFact.evidenceId))!
+  const primaryTargets = entry.editorialFocus?.primaryTargets ?? []
+  expect(primaryTargets.map(target => target.targetId)).toContain('job:task:t1')
+  expect(primaryTargets.map(target => target.targetId)).toContain(secondTask.id)
+  expect(new Set(primaryTargets.map(target => target.primaryEvidenceId)).size).toBe(primaryTargets.length)
 })
 
 test('research findings stay out of the fill-in queue when the research has no linked priority job target', () => {
@@ -480,7 +511,7 @@ test('versioned entry prompt uses strict segments and budgets metadata without i
   expect(old.promptVersion).toBe('5.1.0-p06c-supported-writer-r19')
   expect(next.manifest.promptFilePath).toBe('prompts/P06C-entry.md')
   expect(next.schema).toBe(entryWritingV6OutputSchema)
-  expect(next.promptVersion).toBe('5.7.0-p06c-entry-routed-v6-r24')
+  expect(next.promptVersion).toBe('5.7.0-p06c-entry-routed-v6-r25')
   expect(next.maxOutputTokens).toBe(7200)
   expect(entryWritingPayload(f.entryPlan).outputLength).toEqual(writingPayload(f.base).outputLength)
   expect(next.messages[0].content.length).toBeLessThan(11000)

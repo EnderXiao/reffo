@@ -28,6 +28,10 @@ function fixture() {
       claimType, status: 'source_qualified', riskFlags: ['uncertain'], qualifiers: [], numericAtoms: [],
     }
   })
+  result.artifact.claims = result.resumeEvidenceBundle.evidenceAtoms
+    .filter(atom => ['story-1', 'story-2', 'story-3', 'story-5', 'story-6', 'story-7'].includes(atom.evidenceId))
+    .map((atom, index) => ({...result.artifact.claims[0]!, claimId: `delivered-story-${index}`,
+      outputPath: `experience.story.bullets[${index}]`, outputText: atom.verbatimText, evidenceIds: [atom.evidenceId]}))
   const requirements = result.jobRequirementBundle.requirementAtoms.map(atom => atom.requirementId)
   const preparation: InterviewPreparation = {
     schemaVersion: '5.0.0',

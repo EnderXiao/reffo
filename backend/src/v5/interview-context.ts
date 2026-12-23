@@ -2,6 +2,7 @@ import type { EvidenceAtom, V5WorkflowResult } from '@/v5/types'
 import { deriveInterviewCaseGroups } from '@/v5/interview-source-structure'
 import {filterInterviewPreparationTopics} from '@/v5/preparation-topics'
 import { findInterviewResultContinuations, interviewDeliveredArtifactOptions } from '@/v5/interview-results'
+import {deliveredArtifactClaimText, deliveredEvidenceIds, isDeliveredArtifactClaim} from '@/v5/interview-evidence'
 
 const STORY_TYPES = new Set(['responsibility', 'action', 'deliverable', 'result'])
 
@@ -13,49 +14,17 @@ export function buildInterviewContext(result: Pick<V5WorkflowResult,
     && atom.claimType !== 'identity'
     && !atom.riskFlags.some(flag => ['sensitive_pii', 'prompt_injection_like_text'].includes(flag)))
   const byId = new Map(eligible.map(atom => [atom.evidenceId, atom]))
-  const caseGroups = deriveInterviewCaseGroups(resume)
+  const claims = artifact.claims.filter(isDeliveredArtifactClaim).map(claim => ({...claim,
+    outputText: deliveredArtifactClaimText(claim)}))
+  const deliveredIds = deliveredEvidenceIds(artifact, resume)
+  const selected = new Set([...deliveredIds].filter(id => byId.has(id)))
+  const caseGroups = deriveInterviewCaseGroups(resume).filter(group => selected.has(group.titleEvidenceId)
+    && group.evidenceIds.some(id => selected.has(id)))
   const caseByEvidence = new Map(caseGroups.flatMap(group => group.evidenceIds.map(id => [id, group] as const)))
   const resultContinuations = new Map(findInterviewResultContinuations(resume.evidenceAtoms)
+    .filter(link => selected.has(link.previousEvidenceId) && selected.has(link.tailEvidenceId))
     .map(link => [link.previousEvidenceId, link.tailEvidenceId]))
   const resultPredecessors = new Map([...resultContinuations].map(([head, tail]) => [tail, head]))
-  const selected = new Set<string>()
-  const include = (ids: string[]) => ids.forEach(id => { if (byId.has(id)) selected.add(id) })
-  const claims = artifact.claims.filter(claim => !/^identity(?:[.\[]|$)/iu.test(claim.outputPath))
-  include(claims.flatMap(claim => claim.evidenceIds))
-  include(match.requirementMatches.flatMap(item => item.evidenceIds))
-  include(match.strengths.flatMap(item => item.evidenceIds))
-  include(match.gaps.flatMap(item => item.evidenceIds))
-  include(match.positioning.primaryEvidenceIds)
-
-  // A resume paragraph may cite an action while its result stays elsewhere in
-  // the source scope. Give the coach actual result/交付 evidence for its stories,
-  // without expanding every selected scope back into the entire master resume.
-  const storyScopes = new Set([...selected].map(id => byId.get(id)!)
-    .filter(atom => STORY_TYPES.has(atom.claimType)).map(atom => atom.sourceScopeId))
-  for (const scopeId of storyScopes) {
-    const results = eligible.filter(atom => atom.sourceScopeId === scopeId
-      && (atom.claimType === 'result' || atom.claimType === 'deliverable')
-      && !atom.riskFlags.includes('future_or_planned'))
-      .sort((left, right) => Number(selected.has(right.evidenceId)) - Number(selected.has(left.evidenceId))
-        || Number(left.status !== 'source_supported') - Number(right.status !== 'source_supported')
-        || left.sourceSpan.start - right.sourceSpan.start || left.evidenceId.localeCompare(right.evidenceId))
-    include(results.slice(0, 2).map(atom => atom.evidenceId))
-  }
-  // Include source-linked continuation predecessors so a numeric fragment is
-  // not detached from its object, while retaining all qualifiers on both units.
-  const pending = [...selected]
-  for (let index = 0; index < pending.length; index += 1) {
-    const id = pending[index]!
-    const additions = [byId.get(id)?.sourceContinuation?.previousEvidenceId,
-      resultContinuations.get(id), resultPredecessors.get(id), caseByEvidence.get(id)?.titleEvidenceId,
-      // A story plan needs its original problem and constraints as well as the
-      // chosen action/result. Expand only the explicitly proven case, not its employer scope.
-      ...(caseByEvidence.get(id)?.evidenceIds ?? [])]
-    for (const addition of additions) if (addition && byId.has(addition) && !selected.has(addition)) {
-      selected.add(addition)
-      pending.push(addition)
-    }
-  }
   const evidenceIds = (ids: string[]) => ids.filter(id => selected.has(id))
   const selectedAtoms = eligible.filter(atom => selected.has(atom.evidenceId))
   const scopeIds = new Set(selectedAtoms.map(atom => atom.sourceScopeId))
@@ -79,20 +48,18 @@ export function buildInterviewContext(result: Pick<V5WorkflowResult,
       ? { previousEvidenceId: atom.sourceContinuation.previousEvidenceId } : {}),
   })
   return {
-    contextVersion: 'interview-evidence-v2' as const,
+    contextVersion: 'interview-evidence-v3' as const,
     hasStoryEvidence: selectedAtoms.some(atom => timelineScopeIds.has(atom.sourceScopeId)
       && STORY_TYPES.has(atom.claimType) && !atom.riskFlags.some(flag => flag === 'future_or_planned' || flag === 'conflicting')),
     // Topics authorize preparation only; their source statements never enter the fact pool.
-    preparationTopics: filterInterviewPreparationTopics(result.preparationTopics ?? [], resume).map(topic => ({...topic,
-      sourceEvidenceIds: topic.sourceEvidenceIds.filter(id => resume.evidenceAtoms.some(atom => atom.evidenceId === id
-        && atom.claimType !== 'identity' && !atom.riskFlags.some(flag => ['sensitive_pii', 'prompt_injection_like_text'].includes(flag))))})).filter(topic => topic.sourceEvidenceIds.length),
+    preparationTopics: filterInterviewPreparationTopics(result.preparationTopics ?? [], resume)
+      .filter(topic => topic.sourceEvidenceIds.length > 0 && topic.sourceEvidenceIds.every(id => selected.has(id))),
     ...(result.interviewSnapshot ? {currentDocument: result.interviewSnapshot} : {}),
     artifact: {
       schemaVersion: artifact.schemaVersion,
       // claims contain the delivered text and evidence links. Sending Markdown
       // too would repeat the same body and reintroduce contact details.
-      claims: claims.filter(claim => !claim.outputText.includes('【待完善'))
-        .map(claim => ({ ...claim, evidenceIds: evidenceIds(claim.evidenceIds) }))
+      claims: claims.map(claim => ({ ...claim, evidenceIds: evidenceIds(claim.evidenceIds) }))
         .filter(claim => claim.evidenceIds.length > 0),
     },
     resumeEvidenceBundle: {
@@ -106,8 +73,8 @@ export function buildInterviewContext(result: Pick<V5WorkflowResult,
       storyScopeOptions: [...scopeIds].map(scopeId => ({scopeId,
         evidenceIds: selectedAtoms.filter(atom => atom.sourceScopeId === scopeId).map(atom => atom.evidenceId),
         citationRule: '单个故事只能选择本组证据；同公司任职或内部阶段的证据不属于本项目，不能借用责任、动作或结果。'})),
-      conflicts: resume.conflicts.map(item => ({ ...item, evidenceIds: evidenceIds(item.evidenceIds) }))
-        .filter(item => item.evidenceIds.length > 0),
+      conflicts: resume.conflicts.filter(item => item.evidenceIds.length > 0 && item.evidenceIds.every(id => selected.has(id)))
+        .map(item => ({ ...item, evidenceIds: evidenceIds(item.evidenceIds) })),
     },
     jobRequirementBundle: {
       basicInfo: job.basicInfo,
@@ -127,12 +94,19 @@ export function buildInterviewContext(result: Pick<V5WorkflowResult,
       sourcedContext: job.sourcedContext,
     },
     matchAnalysis: {
-      requirementMatches: match.requirementMatches.map(item => ({ ...item, evidenceIds: evidenceIds(item.evidenceIds) })),
-      strengths: match.strengths.map(item => ({ ...item, evidenceIds: evidenceIds(item.evidenceIds) }))
+      requirementMatches: match.requirementMatches.map(item => ({ ...item, evidenceIds: evidenceIds(item.evidenceIds),
+        rationale: item.evidenceIds.some(id => selected.has(id))
+          ? '匹配状态仅基于最终简历正文中已交付的事实。'
+          : '最终简历正文没有为此要求提供可引用事实。'})),
+      strengths: match.strengths.map(item => ({ ...item, evidenceIds: evidenceIds(item.evidenceIds),
+        statement: '最终简历正文中可见的岗位相关事实。' }))
         .filter(item => item.evidenceIds.length > 0),
-      gaps: match.gaps.map(item => ({ ...item, evidenceIds: evidenceIds(item.evidenceIds) })),
-      positioning: { ...match.positioning, primaryEvidenceIds: evidenceIds(match.positioning.primaryEvidenceIds) },
-      contextUsed: match.contextUsed,
+      gaps: match.gaps.map(item => ({ ...item, evidenceIds: evidenceIds(item.evidenceIds),
+        impact: '当前正文对该岗位要求的呈现有限。',
+        safeHandling: '只依据最终简历正文已交付事实作答，不补写其他源材料中的经历。'})),
+      positioning: { ...match.positioning, statement: '仅围绕最终简历正文中可见的经历和事实作答。',
+        primaryEvidenceIds: evidenceIds(match.positioning.primaryEvidenceIds), forbiddenIdentityClaims: [] },
+      contextUsed: match.contextUsed.map(item => ({...item, effect: '仅用于理解目标岗位背景，不代表候选人经历。'})),
     },
   }
 }
@@ -141,7 +115,7 @@ export function buildInterviewContext(result: Pick<V5WorkflowResult,
 export function hasNoInterviewStoryEvidence(value: unknown, depth = 0): boolean {
   if (depth > 6 || !value || typeof value !== 'object' || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
-  if (record.contextVersion === 'interview-evidence-v2') return record.hasStoryEvidence === false
+  if (record.contextVersion === 'interview-evidence-v3') return record.hasStoryEvidence === false
   return hasNoInterviewStoryEvidence(record.payload, depth + 1)
     || hasNoInterviewStoryEvidence(record.originalEnvelope, depth + 1)
 }

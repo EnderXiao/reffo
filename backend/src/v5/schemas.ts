@@ -476,7 +476,7 @@ export const v5ResumePlanSchema = z.object({
   primaryFocusIds: stringArray.optional(),
   scopeSelectionDecisions: z.array(z.object({
     scopeId: nonEmptyString, disposition: z.enum(['selected', 'omitted']),
-    reason: z.enum(['incremental_coverage', 'concrete_practice', 'project_budget']),
+    reason: z.enum(['core_focus_protection', 'incremental_coverage', 'concrete_practice', 'project_budget']),
     focusIds: stringArray, alternativeScopeIds: stringArray,
   }).strict()).optional(),
   strategyProfile: strategyProfileSchema,

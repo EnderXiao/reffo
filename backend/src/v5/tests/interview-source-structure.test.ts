@@ -45,22 +45,16 @@ describe('P10 proven source case boundaries', () => {
     const f = fixture()
     f.preparation.questions[0]!.question = '请分别介绍任务平台重构和激励关系治理，并对比取舍。'
     f.preparation.storyRecommendations[0]!.evidenceIds = ['case-2', 'case-3']
+    f.result.artifact.claims[0]!.evidenceIds = ['case-2', 'case-3', 'case-6']
     expect(f.validate().passed).toBe(true)
   })
 
-  test('selects original case titles and exposes an unambiguous group for each selected fact', () => {
+  test('does not expose source-only case titles or facts as interview context', () => {
     const f = fixture(), context = buildInterviewContext(f.result)
-    expect(context.resumeEvidenceBundle.caseGroups.map(group => group.title)).toEqual(['任务平台重构方案', '激励关系治理规划'])
-    const first = context.resumeEvidenceBundle.evidenceAtoms.find(atom => atom.evidenceId === 'case-2')!
-    const second = context.resumeEvidenceBundle.evidenceAtoms.find(atom => atom.evidenceId === 'case-6')!
-    expect(first.caseGroupId).not.toBe(second.caseGroupId)
-    expect(first.caseTitle).toBe('任务平台重构方案')
-    expect(context.resumeEvidenceBundle.evidenceAtoms.some(atom => atom.evidenceId === 'case-0')).toBe(true)
-    expect(context.resumeEvidenceBundle.evidenceAtoms.some(atom => atom.evidenceId === 'case-4')).toBe(true)
-    expect(context.resumeEvidenceBundle.evidenceAtoms.find(atom => atom.evidenceId === 'case-1')?.verbatimText)
-      .toBe('问题：规则交叉影响执行。')
-    expect(context.resumeEvidenceBundle.evidenceAtoms.find(atom => atom.evidenceId === 'case-5')?.verbatimText)
-      .toBe('问题：结算依赖人工。')
+    expect(context.resumeEvidenceBundle.caseGroups).toEqual([])
+    expect(context.resumeEvidenceBundle.evidenceAtoms.map(atom => atom.evidenceId)).toEqual(['case-2', 'case-6'])
+    expect(context.resumeEvidenceBundle.evidenceAtoms.some(atom => atom.verbatimText.includes('任务平台重构方案'))).toBe(false)
+    expect(context.resumeEvidenceBundle.evidenceAtoms.some(atom => atom.verbatimText.includes('激励关系治理规划'))).toBe(false)
   })
 
   test('does not infer a case across missing source blocks or distant source spans', () => {

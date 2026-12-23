@@ -1032,6 +1032,7 @@ export class V5ResumeOptimizationWorkflow {
               job: jobRequirementBundle,
               match: matchAnalysis,
               requestedOutputLanguage: input.outputLanguage,
+              writingFocus,
               ...(this.entryWritingPolicy ? {projectSelectionPolicy: 'source_facets_v1' as const} : {}),
             })
             if (requiresResolution) {
@@ -1057,9 +1058,15 @@ export class V5ResumeOptimizationWorkflow {
             Math.min(2, generationPolicy.targetBusinessBulletMin),
             Math.min(4, generationPolicy.targetBusinessBulletMax)
           ),
-          hardTotalListItemMax: Math.min(8, generationPolicy.hardTotalListItemMax),
-          hardProjectMax: Math.min(1, generationPolicy.hardProjectMax),
-          ...(generationPolicy.projectSelectionPolicy ? {projectSelectionTarget: 1} : {}),
+          hardTotalListItemMax: Math.max(
+            Math.min(8, generationPolicy.hardTotalListItemMax),
+            Math.min(generationPolicy.hardTotalListItemMax, generationPolicy.hardProjectMax
+              + Math.max(0, generationPolicy.targetBusinessBulletMin - generationPolicy.hardProjectMax))
+          ),
+          // Conservative mode may reduce total bullets, while retaining a
+          // unique core-focus project slot already calculated by the backend.
+          hardProjectMax: generationPolicy.hardProjectMax,
+          ...(generationPolicy.projectSelectionPolicy ? {projectSelectionTarget: generationPolicy.hardProjectMax} : {}),
           fallbackPolicy: 'source_preserving' as const,
         }
         const profileCandidates = new Map([
