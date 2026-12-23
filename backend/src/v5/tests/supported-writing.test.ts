@@ -283,7 +283,10 @@ describe('supported writing facts and contract', () => {
     block.text = '参与团队产品迭代，交付3个功能；产品日活200。'
     expect(() => compileWritingArtifact(input)).toThrow(SupportedWritingError)
     block.text = '参与团队产品迭代。'
-    expect(() => compileWritingArtifact(input)).toThrow(SupportedWritingError)
+    const withoutIncidentalScale = compileWritingArtifact(input)
+    expect(withoutIncidentalScale.writingIssues).toContainEqual(expect.objectContaining({
+      code: 'WRITER_CORE_RESULT_OMITTED', severity: 'warning',
+    }))
   })
 
   test('renders a supported paraphrase through the real artifact validator', () => {
@@ -320,16 +323,27 @@ describe('supported writing facts and contract', () => {
     expect(compileWritingArtifact(input).artifact).toEqual(first)
   })
 
-  test.each(['duplicate_slot', 'unknown_evidence', 'missing_slot', 'new_number', 'markdown', 'missing_core_result'] as const)('rejects %s without repairing or dropping content', mutation => {
+  test.each(['duplicate_slot', 'unknown_evidence', 'new_number', 'markdown'] as const)('rejects %s without repairing or dropping content', mutation => {
     const input = context()
     const block = input.composition.blocks.find(block => !block.slotId.startsWith('summary'))!
     if (mutation === 'duplicate_slot') input.composition.blocks.push({ ...block })
     if (mutation === 'unknown_evidence') block.evidenceIds = ['not-in-plan']
-    if (mutation === 'missing_slot') input.composition.blocks.pop()
     if (mutation === 'new_number') block.text += '提升99%。'
     if (mutation === 'markdown') block.text = `- ${block.text}`
-    if (mutation === 'missing_core_result') block.text = '参与团队产品迭代。'
     expect(() => compileWritingArtifact(input)).toThrow(SupportedWritingError)
+  })
+
+  test.each(['missing_slot', 'missing_core_result'] as const)('%s remains an advisory while supported content is delivered', mutation => {
+    const input = context()
+    const block = input.composition.blocks.find(block => !block.slotId.startsWith('summary'))!
+    if (mutation === 'missing_slot') input.composition.blocks.pop()
+    else block.text = '参与团队产品迭代。'
+    const compiled = compileWritingArtifact(input)
+    expect(compiled.writingIssues).toContainEqual(expect.objectContaining({
+      code: mutation === 'missing_slot' ? 'WRITER_REQUIRED_SLOT_MISSING' : 'WRITER_CORE_RESULT_OMITTED',
+      severity: 'warning',
+    }))
+    expect(compiled.artifact.markdown).toContain('参与团队产品迭代')
   })
 
   test('uses existing P06C contract and budget, with compact selected facts only', () => {

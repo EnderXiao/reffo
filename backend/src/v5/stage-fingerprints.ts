@@ -33,12 +33,12 @@ export function resumeStageFingerprint(
     ...(stage === 'generation' ? {writer: ENTRY_WRITING_POLICY,skeleton: SKELETON_POLICY_VERSION,
       document: 'resume-completion-v4',
       writingCompiler: implementationVersions.writingCompiler ?? WRITING_COMPILER_VERSION,
-      informationRouting:'assertion-routing-v1',hintPolicy:'single-sentence-v1',skillDimensionsPolicy:'fixed-source-complete-dimension-v1',
+      informationRouting:'assertion-routing-v1',hintPolicy:'single-sentence-source-context-v3',skillDimensionsPolicy:'fixed-source-complete-dimension-v1',
       skillCasePolicy:'same-source-evidence-projection-v3',receiptPolicy:'strict-transport-receipt-quarantine-v3',
       coveragePolicy:'server-owned-ancillary-v1',numericPolicy:'explicit-version-connector-v2',
       layoutPolicy: implementationVersions.entryLayout ?? ENTRY_LAYOUT_VERSION,actionBinding:'scoped-multi-unit-v4',
-      details: 'meaning-critical-consistency-v7',recovery: 'unit-local-final-cause-v6',
-      selection:'source-facets-v2',structureManifest: 'resume-structure-basis-v1',delivery: 'six-gates-v1'} : {})})
+      details: 'role-linked-gap-relevance-v10',recovery: 'segment-local-body-evidence-v9',
+      selection:'job-focus-marginal-evidence-v4',structureManifest: 'resume-structure-basis-v1',delivery: 'six-gates-v1'} : {})})
 }
 export function resumeStageCacheKey(stage: ResumeCachedStage, owner: string, dependency: unknown) {
   return createCanonicalDigest({version: 'resume-stage-cache-v1',stage,owner,fingerprint: resumeStageFingerprint(stage),dependency})

@@ -42,13 +42,20 @@ test.each(['valid', 'corrected_number', 'uncorrected_number', 'editorial_cleanup
         unprovenAspects: [{text: '目标业务环境', reason: '尚未提供相同业务环境的实践。'}],
         roleBoundary: '团队参与。', supportRelation: 'domain_transfer',
       })), narratives: [], questions: [] }
-    } else if (version === '5.7.0-p06c-entry-routed-v6-r12') {
+    } else if (version === '5.7.0-p06c-entry-routed-v6-r24') {
       const writerCall = versions.filter(v => v.includes('-p06c-')).length
       if (writerCall === 1) expect(input.onContentDelta).toBeFunction()
       expect(input.maxOutputTokens).toBe(7200)
       expect(input.maxProviderAttempts).toBe(1)
       expect(input.maxProviderModels).toBe(1)
       expect(payload.entries).toBeDefined()
+      for (const entry of payload.entries!) {
+        expect(entry.targetTaskFocus).toEqual(expect.any(Array))
+        for (const task of entry.targetTaskFocus ?? []) {
+          expect(payload.jobTargeting?.tasks.some(item => item.id === task.id)).toBe(true)
+          expect(task.evidenceIds.length).toBeGreaterThan(0)
+        }
+      }
       const actions = payload.entries!.flatMap(entry => entry.strategyActions ?? [])
       expect(actions.length).toBeGreaterThan(0)
       for (const entry of payload.entries!) for (const action of entry.strategyActions ?? []) {
@@ -265,7 +272,7 @@ test.each(['plain', 'gap', 'gap_with_editorial_repair'] as const)('entry preview
   if (variant === 'gap_with_editorial_repair') {
     expect(writerCalls).toBe(2)
     expect(result.deliveryMarkdown).toContain('【待完善：')
-    expect(JSON.stringify(result.completionDocument)).toContain('补充实际解决的问题')
+    expect(JSON.stringify(result.completionDocument)).toContain('实际解决的问题')
     expect(JSON.stringify(result.completionDocument)).not.toContain('改写了原本待补提示')
     expect(result.artifact.markdown).not.toContain('根据JD')
   } else expect(writerCalls).toBe(1)

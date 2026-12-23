@@ -285,9 +285,9 @@ export function buildAdaptiveStrategy(input: {
       : Math.min(businessCount, 12)
   const targetBusinessBulletTarget = targetBusinessBulletMax
   const projectSelectionTarget = modeConfig.hardProjectMax
-  const hardProjectMax = input.projectSelectionPolicy === 'source_facets_v1'
-    ? Math.max(projectSelectionTarget, Math.min(metrics.projectScopeCount + metrics.researchScopeCount,
-      Math.max(0, targetBusinessBulletTarget - metrics.experienceScopeCount))) : projectSelectionTarget
+  // Keep the established mode cap. Extra project slots based only on distinct
+  // source facets made different target jobs inherit the same broad project set.
+  const hardProjectMax = projectSelectionTarget
   let summaryPolicy: GenerationPolicy['summaryPolicy'] = evidenceRichness === 'sparse'
     ? businessCount < 2 ? 'omit_if_unsupported' : 'one_sentence'
     : evidenceRichness === 'rich' ? 'one_to_three_sentences' : 'one_to_two_sentences'
