@@ -165,7 +165,7 @@ test('legacy-shaped single requests run V5 only, preserve context across instanc
   const matching = await adapter().match(cachedAnalysis.data.structured_resume, FIXTURE_JD, 'user1')
   expect(versions).toHaveLength(3)
   expect(typeof matching.data.match_score).toBe('number')
-  expect(matching.data.score_formula_version).toBe('match-score-v4')
+  expect(matching.data.score_formula_version).toBe('match-score-v3')
   expect(matching.data.score_calibration_status).toBe('rules_based')
   // 前端的匹配标准化会重建外层对象，但原样保留 jd_structure。
   const normalized = {match_score: 999, jd_structure: JSON.parse(JSON.stringify(matching.data.jd_structure))}

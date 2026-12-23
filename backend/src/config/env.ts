@@ -46,8 +46,9 @@ export type V5StructuredOutputMode = 'auto' | 'native' | 'json_object'
 export type MatchScorePolicy = 'v3' | 'shadow' | 'v4'
 
 function matchScorePolicy(value: string | undefined): MatchScorePolicy {
-  if (!value || value === 'v4') return 'v4'
-  if (value === 'v3' || value === 'shadow') return value
+  // 默认保留 #69 的 v3 宽松评分；v4/shadow 仅在显式配置时启用。
+  if (!value || value === 'v3') return 'v3'
+  if (value === 'v4' || value === 'shadow') return value
   throw new Error('MATCH_SCORE_POLICY must be v3, shadow or v4')
 }
 
