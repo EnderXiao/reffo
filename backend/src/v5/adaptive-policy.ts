@@ -6,6 +6,7 @@ import type {
   V5MatchAnalysis,
 } from '@/v5/types'
 import { V5_ADAPTIVE_POLICY_VERSION } from '@/v5/types'
+import { coreFocusProtectedProjectScopes, type WritingFocus } from '@/v5/planning/writing-focus'
 import {
   buildEvidencePlanningCatalog,
   isBusinessPlanningAnchor,
@@ -232,6 +233,7 @@ export function buildAdaptiveStrategy(input: {
   match: V5MatchAnalysis
   requestedOutputLanguage?: string
   projectSelectionPolicy?: 'source_facets_v1'
+  writingFocus?: WritingFocus[]
 }): { profile: ResumeStrategyProfile; policy: GenerationPolicy; requiresResolution: boolean } {
   const evidenceCatalog = buildEvidencePlanningCatalog(input.resume)
   const metrics = buildMetrics(input.resume, evidenceCatalog)
@@ -273,21 +275,38 @@ export function buildAdaptiveStrategy(input: {
       : 'balanced_targeted'
   const modeConfig = ADAPTIVE_V1_CONFIG.modes[mode]
   const languageBudget = outputIsCjk(outputLanguage) ? modeConfig.cjk : modeConfig.latin
-  const businessCount = Math.min(
-    metrics.eligibleBusinessEvidenceCount,
-    renderableBusinessCapacity(input.resume, modeConfig.hardProjectMax, evidenceCatalog)
-  )
-  const targetBusinessBulletMin = mode === 'preserve_sparse' ? Math.min(businessCount, 2)
-    : mode === 'balanced_targeted' ? Math.min(businessCount, 5)
-      : Math.min(businessCount, 7)
-  const targetBusinessBulletMax = mode === 'preserve_sparse' ? Math.min(businessCount, 5)
-    : mode === 'balanced_targeted' ? Math.min(businessCount, 9)
-      : Math.min(businessCount, 12)
+  const projectScopes = new Map<string, import('@/v5/types').EvidenceAtom[]>()
+  const scopeKind = new Map(input.resume.timeline.map(scope => [scope.scopeId, scope.kind]))
+  for (const atom of eligibleBusinessEvidence(input.resume, evidenceCatalog)) {
+    if (!['project', 'research'].includes(scopeKind.get(atom.sourceScopeId) ?? '')) continue
+    projectScopes.set(atom.sourceScopeId, [...(projectScopes.get(atom.sourceScopeId) ?? []), atom])
+  }
+  const protectedProjectCount = input.writingFocus?.length
+    ? coreFocusProtectedProjectScopes({scopes: projectScopes, focus: input.writingFocus}).size : 0
+  // Reserve enough slots for unique core-focus projects, while keeping the
+  // overall project cap bounded even when the source resume has many projects.
+  const hardProjectMax = Math.min(4, Math.max(modeConfig.hardProjectMax, protectedProjectCount))
+  const baseBusinessCount = Math.min(metrics.eligibleBusinessEvidenceCount,
+    renderableBusinessCapacity(input.resume, hardProjectMax, evidenceCatalog))
+  const targetBusinessBulletMin = mode === 'preserve_sparse' ? Math.min(baseBusinessCount, 2)
+    : mode === 'balanced_targeted' ? Math.min(baseBusinessCount, 5)
+      : Math.min(baseBusinessCount, 7)
+  const baseBusinessBulletMax = mode === 'preserve_sparse' ? Math.min(baseBusinessCount, 5)
+    : mode === 'balanced_targeted' ? Math.min(baseBusinessCount, 9)
+      : Math.min(baseBusinessCount, 12)
+  const protectedFocusCount = new Set((input.writingFocus ?? []).filter(focus => focus.priority === 'core')
+    .map(focus => focus.coverageKey)).size
+  const availableBusinessCapacity = Math.max(0, baseBusinessCount - baseBusinessBulletMax)
+  const businessBulletBoost = Math.min(3, availableBusinessCapacity,
+    Math.max(hardProjectMax - modeConfig.hardProjectMax,
+      protectedProjectCount > 0 && protectedFocusCount > baseBusinessBulletMax ? 1 : 0))
+  const targetBusinessBulletMax = baseBusinessBulletMax + businessBulletBoost
   const targetBusinessBulletTarget = targetBusinessBulletMax
-  const projectSelectionTarget = modeConfig.hardProjectMax
-  // Keep the established mode cap. Extra project slots based only on distinct
-  // source facets made different target jobs inherit the same broad project set.
-  const hardProjectMax = projectSelectionTarget
+  const businessCount = baseBusinessCount
+  const projectSelectionTarget = hardProjectMax
+  // Increase the overall list cap only when the extra business evidence budget
+  // can be backed by renderable source facts.
+  const hardTotalListItemMax = modeConfig.hardTotalListItemMax + businessBulletBoost
   let summaryPolicy: GenerationPolicy['summaryPolicy'] = evidenceRichness === 'sparse'
     ? businessCount < 2 ? 'omit_if_unsupported' : 'one_sentence'
     : evidenceRichness === 'rich' ? 'one_to_three_sentences' : 'one_to_two_sentences'
@@ -301,7 +320,7 @@ export function buildAdaptiveStrategy(input: {
     targetBusinessBulletMin,
     targetBusinessBulletTarget,
     targetBusinessBulletMax,
-    hardTotalListItemMax: modeConfig.hardTotalListItemMax,
+    hardTotalListItemMax,
     hardProjectMax,
     ...(input.projectSelectionPolicy ? {projectSelectionPolicy: input.projectSelectionPolicy, projectSelectionTarget} : {}),
     stableCoreCoverageMin: modeConfig.stableCoreCoverageMin,

@@ -29,7 +29,7 @@ export function resumeStageFingerprint(
     ...(stage === 'matching' ? {variants: {P03: variants.P03_TARGETED,P03R: variants.P03R_TARGETED}} : {}),
     ...(stage === 'extraction' ? {chunkPlan: RESUME_EXTRACTION_CHUNK_PLAN_VERSION,structure: 'source-structure-v2',sourceIdentity: 'explicit-source-project-parent-v2'} : {}),
     ...(stage === 'matching' ? {targeting: 'job-targeted-v2',requirementScope:'field-assertion-specialty-ownership-v9',projection:'condition-semantics-partial-narrative-recovery-v6',judgment: 'requirement-judgment-v2',score: 'match-score-v3',action: 'resume-action-plan-v1',transportBudget:'schema-scoped-deadline-preflight-v3'} : {}),
-    ...(stage === 'interview' ? {resultEvidence: 'literal-completed-clause-quantity-tail-v3',preparationTopics:'unique-actionable-case-topics-v2',presentation:'interview-presentation-v1',requirementLinks:'explicit-story-evidence-v1',revisionFacts:'user-fact-snapshot-v1'} : {}),
+    ...(stage === 'interview' ? {resultEvidence: 'literal-completed-clause-quantity-tail-v3',deliveredEvidence:'artifact-claim-closure-v1',preparationTopics:'delivered-topics-only-v3',presentation:'interview-presentation-v1',requirementLinks:'explicit-story-evidence-v2',revisionFacts:'user-fact-snapshot-v1'} : {}),
     ...(stage === 'generation' ? {writer: ENTRY_WRITING_POLICY,skeleton: SKELETON_POLICY_VERSION,
       document: 'resume-completion-v4',
       writingCompiler: implementationVersions.writingCompiler ?? WRITING_COMPILER_VERSION,
@@ -38,7 +38,7 @@ export function resumeStageFingerprint(
       coveragePolicy:'server-owned-ancillary-v1',numericPolicy:'explicit-version-connector-v2',
       layoutPolicy: implementationVersions.entryLayout ?? ENTRY_LAYOUT_VERSION,actionBinding:'scoped-multi-unit-v4',
       details: 'role-linked-gap-relevance-v10',recovery: 'segment-local-body-evidence-v9',
-      selection:'job-focus-marginal-evidence-v4',structureManifest: 'resume-structure-basis-v1',delivery: 'six-gates-v1'} : {})})
+      selection:'core-focus-project-protection-v1',budget:'layered-business-reserve-v1',entryFocus:'primary-plus-secondary-v1',structureManifest: 'resume-structure-basis-v1',delivery: 'six-gates-v1'} : {})})
 }
 export function resumeStageCacheKey(stage: ResumeCachedStage, owner: string, dependency: unknown) {
   return createCanonicalDigest({version: 'resume-stage-cache-v1',stage,owner,fingerprint: resumeStageFingerprint(stage),dependency})

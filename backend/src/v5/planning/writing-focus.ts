@@ -24,11 +24,29 @@ export interface WritingFocus {
 export interface ScopeSelectionDecision {
   scopeId: string
   disposition: 'selected' | 'omitted'
-  reason: 'incremental_coverage' | 'concrete_practice' | 'project_budget'
+  reason: 'core_focus_protection' | 'incremental_coverage' | 'concrete_practice' | 'project_budget'
   focusIds: string[]
   alternativeScopeIds: string[]
 }
 export type WritingFocusCoverage = { numerator: number; denominator: number }
+
+/** Projects that uniquely support uncovered core focuses receive first-pass slots. */
+export function coreFocusProtectedProjectScopes(input: {
+  scopes: ReadonlyMap<string, EvidenceAtom[]>
+  focus: WritingFocus[]
+  coveredEvidenceIds?: Iterable<string>
+}): Set<string> {
+  const coveredEvidence = new Set(input.coveredEvidenceIds ?? [])
+  const coveredFocus = new Set(input.focus.filter(focus => focus.evidenceIds.some(id => coveredEvidence.has(id)))
+    .map(focus => focus.coverageKey))
+  const protectedScopes = new Set<string>()
+  for (const focus of input.focus.filter(item => item.priority === 'core' && !coveredFocus.has(item.coverageKey))) {
+    const candidates = [...input.scopes].filter(([, atoms]) => atoms.some(atom => focus.evidenceIds.includes(atom.evidenceId)
+      && sourcePracticeFacets(atom).length > 0))
+    if (candidates.length === 1) protectedScopes.add(candidates[0]![0])
+  }
+  return protectedScopes
+}
 
 const priority = { core: 30, supporting: 12, optional: 4, unclear: 0 }
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16)
@@ -239,6 +257,25 @@ export function selectWritingProjectScopes(input: {
       Math.max(scores.get(focus.coverageKey) ?? 0, focusWeight(focus, atoms)))
     return [...scores.values()].reduce((sum, value) => sum + value, 0)
   }
+  // Protect a project when it is the only project scope with evidence for an
+  // uncovered core JD focus. This keeps a unique role-relevant case from being
+  // displaced by several projects that repeat broader practice.
+  const criticalScopes = coreFocusProtectedProjectScopes({scopes: new Map(remaining.map(item => [item.scopeId, item.atoms])),
+    focus: input.focus, coveredEvidenceIds: work})
+  const recordSelected = (item: typeof remaining[number], reason: ScopeSelectionDecision['reason']) => {
+    decisions.push({scopeId: item.scopeId, disposition: 'selected', reason,
+      focusIds: item.focuses.map(focus => focus.focusId), alternativeScopeIds: []})
+    selected.add(item.scopeId)
+    for (const focus of item.focuses) covered.add(focus.coverageKey)
+    for (const facet of item.atoms.flatMap(sourcePracticeFacets)) coveredFacets.add(facet)
+  }
+  const protectedScopes = remaining.filter(item => criticalScopes.has(item.scopeId))
+    .sort((a, b) => gain(b.focuses, b.atoms) - gain(a.focuses, a.atoms)
+      || input.compareAtoms(a.atoms[0], b.atoms[0]) || a.scopeId.localeCompare(b.scopeId))
+  for (const item of protectedScopes.slice(0, input.limit)) {
+    remaining.splice(remaining.findIndex(candidate => candidate.scopeId === item.scopeId), 1)
+    recordSelected(item, 'core_focus_protection')
+  }
   while (remaining.length && selected.size < input.limit) {
     if (input.softTarget !== undefined && selected.size >= input.softTarget) {
       // Additional projects must add a source practice facet; another generic
@@ -253,11 +290,7 @@ export function selectWritingProjectScopes(input: {
         || input.compareAtoms(a.atoms[0], b.atoms[0]) || a.scopeId.localeCompare(b.scopeId))
     }
     const next = remaining.shift()!
-    decisions.push({ scopeId: next.scopeId, disposition: 'selected', reason: gain(next.focuses, next.atoms) + practiceGain(next) > 0 ? 'incremental_coverage' : 'concrete_practice',
-      focusIds: next.focuses.map(focus => focus.focusId), alternativeScopeIds: [] })
-    selected.add(next.scopeId)
-    for (const focus of next.focuses) covered.add(focus.coverageKey)
-    for (const facet of next.atoms.flatMap(sourcePracticeFacets)) coveredFacets.add(facet)
+    recordSelected(next, gain(next.focuses, next.atoms) + practiceGain(next) > 0 ? 'incremental_coverage' : 'concrete_practice')
   }
   for (const item of remaining) decisions.push({ scopeId: item.scopeId, disposition: 'omitted', reason: 'project_budget',
     focusIds: item.focuses.map(focus => focus.focusId), alternativeScopeIds: decisions.filter(decision => decision.disposition === 'selected'

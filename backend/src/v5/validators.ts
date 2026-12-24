@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { formatTimelineHeading as timelineHeading } from '@/v5/composition/timeline-display'
 import { deriveInterviewCaseGroups } from '@/v5/interview-source-structure'
 import { interviewResultEvidenceAtoms, hasIncompleteInterviewResult } from '@/v5/interview-results'
+import {deliveredEvidenceIds} from '@/v5/interview-evidence'
 import { educationCompanion, educationDetailPriority, isEducationIdentityOnly, isScopeTimelineEvidence } from '@/v5/writing/education'
 import { isExactWorkScopeBrief, workScopeBrief } from '@/v5/writing/work-coverage'
 import { entryLayoutItemLimit } from '@/v5/writing/entry-layout'
@@ -595,7 +596,7 @@ export function buildDeterministicV5ResumePlan(input: {
     workAtoms.filter(atom => atom.sourceScopeId === scopeId).sort(compareAtoms)[0]!)
   const workSeedLimit = Math.min(preliminaryBusinessTarget, Math.ceil(preliminaryBusinessTarget / 2),
     workAnchorCandidates.length)
-  const workSeedEvidenceIds = input.writingFocus === undefined ? [] : selectWritingEvidence({
+  let workSeedEvidenceIds = input.writingFocus === undefined ? [] : selectWritingEvidence({
     atoms: workAnchorCandidates,
     focus: input.writingFocus,
     projectScopeIds: new Set(),
@@ -604,6 +605,18 @@ export function buildDeterministicV5ResumePlan(input: {
     targetingScores: input.targetingScores,
     compareAtoms,
   })
+  // Preserve a second concrete contribution in the current work scope when
+  // the source has enough material and the overall business budget permits it.
+  if (input.writingFocus !== undefined && preliminaryBusinessTarget > 1) {
+    const currentWorkScope = input.resume.timeline.filter(item => ['experience', 'internship'].includes(item.kind)
+      && workAtoms.some(atom => atom.sourceScopeId === item.scopeId))
+      .sort((left, right) => (right.start ?? '').replace(/\s/gu, '').localeCompare((left.start ?? '').replace(/\s/gu, '')))[0]
+    if (currentWorkScope && workSeedEvidenceIds.filter(id => evidence.get(id)?.sourceScopeId === currentWorkScope.scopeId).length === 1) {
+      const secondWorkEvidence = workAtoms.filter(atom => atom.sourceScopeId === currentWorkScope.scopeId
+        && !workSeedEvidenceIds.includes(atom.evidenceId)).sort(compareAtoms)[0]
+      if (secondWorkEvidence) workSeedEvidenceIds = [...workSeedEvidenceIds, secondWorkEvidence.evidenceId]
+    }
+  }
   const legacyProjectScopeIds = new Set([...projectLikeByScope]
     .map(([scopeId, atoms]) => ({
       scopeId,
@@ -3008,6 +3021,7 @@ export function validateInterviewPreparation(input: {
   const issues: ValidationIssue[] = []
   const evidence = new Map(input.resume.evidenceAtoms.map(atom => [atom.evidenceId, atom]))
   const requirements = new Set(input.job.requirementAtoms.map(atom => atom.requirementId))
+  const deliveredIds = deliveredEvidenceIds(input.artifact, input.resume)
   const contexts = new Set(input.job.sourcedContext.map(item => item.contextId))
   const scopes = new Set(input.resume.timeline.map(item => item.scopeId))
   const caseByEvidence = new Map(deriveInterviewCaseGroups(input.resume)
@@ -3036,6 +3050,11 @@ export function validateInterviewPreparation(input: {
       question.relatedRequirementIds,
       question.assumptionContextIds
     )
+    const undelivered = question.relatedEvidenceIds.filter(id => !deliveredIds.has(id))
+    if (undelivered.length) issues.push(issue({code: 'INTERVIEW_UNDELIVERED_EVIDENCE',
+      outputPath: `questions[${index}].relatedEvidenceIds`, evidenceIds: undelivered,
+      message: '面试问题引用了最终相契简历正文中未交付的源材料。',
+      expectedConstraint: '面试官问题只能依据最终简历可见事实'}))
     if (question.category === 'project_deep_dive' && caseIds(question.relatedEvidenceIds).size > 1
       && !/分别|对比|比较|各自/u.test(question.question)) {
       issues.push(issue({ code: 'INTERVIEW_CASE_GROUP_MIXED', outputPath: `questions[${index}].question`,
@@ -3063,10 +3082,20 @@ export function validateInterviewPreparation(input: {
   const storyEvidenceSets = new Set<string>()
   for (const [index, story] of input.preparation.storyRecommendations.entries()) {
     checkReferences(`storyRecommendations[${index}]`, story.evidenceIds, [], [])
+    const undeliveredStoryEvidence = story.evidenceIds.filter(id => !deliveredIds.has(id))
+    if (undeliveredStoryEvidence.length) issues.push(issue({code: 'INTERVIEW_UNDELIVERED_EVIDENCE',
+      outputPath: `storyRecommendations[${index}].evidenceIds`, evidenceIds: undeliveredStoryEvidence,
+      message: '故事建议引用了最终相契简历正文中未交付的源材料。',
+      expectedConstraint: '面试故事只能依据最终简历可见事实'}))
     const linkedRequirements = new Set<string>()
     for (const [linkIndex, link] of (story.requirementLinks ?? []).entries()) {
       const outputPath = `storyRecommendations[${index}].requirementLinks[${linkIndex}]`
       checkReferences(outputPath, link.evidenceIds, [link.requirementId], [])
+      const undeliveredLinkEvidence = link.evidenceIds.filter(id => !deliveredIds.has(id))
+      if (undeliveredLinkEvidence.length) issues.push(issue({code: 'INTERVIEW_UNDELIVERED_EVIDENCE',
+        outputPath: `${outputPath}.evidenceIds`, evidenceIds: undeliveredLinkEvidence, requirementIds: [link.requirementId],
+        message: '故事岗位关联引用了最终相契简历正文中未交付的源材料。',
+        expectedConstraint: '故事岗位关联只能使用最终简历可见事实'}))
       if (linkedRequirements.has(link.requirementId)) issues.push(issue({
         code: 'INTERVIEW_REQUIREMENT_LINK_DUPLICATED', outputPath,
         evidenceIds: link.evidenceIds, requirementIds: [link.requirementId],

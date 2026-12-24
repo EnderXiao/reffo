@@ -8,6 +8,7 @@ import { v5ResumePlanSchema } from '@/v5/schemas'
 import { createV5ResultFixture } from './fixtures'
 import { buildV5DeliveryDiagnostics, assessV5DeliveryGate, isV5DeliveryDiagnostics } from '@/v5/delivery-gate'
 import { sanitizeV5DeliveryDiagnostics } from '@/v5/evaluation-runner-support'
+import type { EvidenceAtom } from '@/v5/types'
 
 describe('writing focus planning', () => {
   test('retains independently supported task practice while compound qualifications stay unknown', () => {
@@ -195,6 +196,105 @@ describe('writing focus planning', () => {
     ]), focus, retainedWorkEvidenceIds: [], limit: 2, softTarget: 2,
       compareAtoms: (a, b) => a.sourceSpan.start - b.sourceSpan.start})
     expect([...selected.scopeIds].sort()).toEqual(['goal_system', 'task_system'])
+  })
+
+  test('protects a project that uniquely supports an uncovered core JD focus', () => {
+    const f = createTargetingFixture(), base = buildWritingFocus(f)[0]
+    const core = {...f.business, evidenceId: 'unique-core-project', sourceScopeId: 'unique-core-project',
+      verbatimText: '设计AI即时辅导、数据复盘和审核评分能力。'}
+    const broadA = {...f.business, evidenceId: 'broad-a', sourceScopeId: 'broad-a',
+      verbatimText: '完善门店任务配置和执行回执流程。'}
+    const broadB = {...f.business, evidenceId: 'broad-b', sourceScopeId: 'broad-b',
+      verbatimText: '优化门店目标分配和激励规则。'}
+    const focuses = [
+      {...base, focusId: 'ai-core', targetId: 'job:task:ai', priority: 'core' as const,
+        title: '门店AI即时辅导与策略推荐', evidenceIds: [core.evidenceId], coverageKey: 'ai-core'},
+      {...base, focusId: 'broad', targetId: 'job:task:operations', priority: 'supporting' as const,
+        title: '门店运营产品设计', evidenceIds: [broadA.evidenceId, broadB.evidenceId], coverageKey: 'broad'},
+    ]
+    const result = selectWritingProjectScopes({scopes: new Map([[core.sourceScopeId, [core]], [broadA.sourceScopeId, [broadA]],
+      [broadB.sourceScopeId, [broadB]]]), focus: focuses, retainedWorkEvidenceIds: [], limit: 2,
+      compareAtoms: (a, b) => a.sourceSpan.start - b.sourceSpan.start || a.evidenceId.localeCompare(b.evidenceId)})
+    expect(result.scopeIds.has(core.sourceScopeId)).toBe(true)
+    expect(result.decisions.find(item => item.scopeId === core.sourceScopeId)?.reason).toBe('core_focus_protection')
+  })
+
+  test('does not protect project evidence when the retained work already covers its core focus', () => {
+    const f = createTargetingFixture(), base = buildWritingFocus(f)[0]
+    const work = {...f.business, evidenceId: 'work-core-evidence', sourceScopeId: 'work-core',
+      verbatimText: '设计AI即时辅导和审核评分流程。'}
+    const project = {...work, evidenceId: 'project-core-evidence', sourceScopeId: 'project-core'}
+    const focus = {...base, focusId: 'core-ai', targetId: 'job:task:ai', priority: 'core' as const,
+      title: 'AI即时辅导与审核评分', evidenceIds: [work.evidenceId, project.evidenceId], coverageKey: 'core-ai'}
+    const result = selectWritingProjectScopes({scopes: new Map([[project.sourceScopeId, [project]]]), focus: [focus],
+      retainedWorkEvidenceIds: [work.evidenceId], retainedWorkAtoms: [work], limit: 1,
+      compareAtoms: (a, b) => a.evidenceId.localeCompare(b.evidenceId)})
+    expect(result.decisions.find(item => item.scopeId === project.sourceScopeId)?.reason).toBe('concrete_practice')
+  })
+
+  test('protects multiple unique core project scopes when their combined needs exceed the default cap', () => {
+    const f = createTargetingFixture(), base = buildWritingFocus(f)[0]
+    const scopes = new Map<string, EvidenceAtom[]>(), focus: ReturnType<typeof buildWritingFocus> = []
+    for (let index = 0; index < 3; index += 1) {
+      const scopeId = `unique-core-${index}`
+      const atom = {...f.business, evidenceId: `${scopeId}-evidence`, sourceScopeId: scopeId,
+        verbatimText: `设计AI即时辅导项目${index}能力并形成具体流程。`}
+      scopes.set(scopeId, [atom])
+      focus.push({...base, focusId: `focus-${index}`, targetId: `job:task:core-${index}`, priority: 'core',
+        title: `AI即时辅导${index}`, evidenceIds: [atom.evidenceId], coverageKey: `core-${index}`})
+    }
+    const result = selectWritingProjectScopes({scopes, focus, retainedWorkEvidenceIds: [], limit: 3,
+      compareAtoms: (a, b) => a.evidenceId.localeCompare(b.evidenceId)})
+    expect(result.scopeIds).toEqual(new Set(scopes.keys()))
+    expect(result.decisions.filter(item => item.reason === 'core_focus_protection')).toHaveLength(3)
+  })
+
+  test('expands project and business budgets by one when a rich resume has a unique core project', () => {
+    const f = createTargetingFixture(), base = buildWritingFocus(f)[0]
+    const focus = [] as ReturnType<typeof buildWritingFocus>
+    for (let projectIndex = 0; projectIndex < 4; projectIndex += 1) {
+      const scopeId = `core-project-${projectIndex}`
+      f.resume.timeline.push({scopeId, kind: 'project', organization: '甲公司', title: `项目${projectIndex}`,
+        start: '2025', end: null, evidenceIds: []})
+      for (let factIndex = 0; factIndex < 4; factIndex += 1) {
+        const evidenceId = `${scopeId}-fact-${factIndex}`
+        f.resume.evidenceAtoms.push({...f.business, evidenceId, sourceScopeId: scopeId, claimType: 'action',
+          verbatimText: `设计AI即时辅导项目${projectIndex}能力${factIndex}并明确使用边界。`,
+          normalizedClaim: `设计AI即时辅导项目${projectIndex}能力${factIndex}并明确使用边界。`,
+          riskFlags: [], status: 'source_supported', sourceSpan: {start: 500 + projectIndex * 40 + factIndex * 5,
+            end: 520 + projectIndex * 40 + factIndex * 5}})
+        f.resume.timeline.at(-1)!.evidenceIds.push(evidenceId)
+      }
+      focus.push({...base, focusId: `focus-${scopeId}`, targetId: `job:task:${scopeId}`, priority: 'core',
+        evidenceIds: [f.resume.timeline.at(-1)!.evidenceIds[0]!], coverageKey: `focus-${scopeId}`})
+    }
+    const match = projectLegacyMatch(f.fit, f.targets, f.resume, f.job)
+    const strategy = buildAdaptiveStrategy({...f, match, writingFocus: focus})
+    expect(strategy.profile.evidenceRichness).toBe('rich')
+    expect(strategy.policy.hardProjectMax).toBe(4)
+    expect(strategy.policy.targetBusinessBulletTarget).toBe(13)
+    expect(strategy.policy.hardTotalListItemMax).toBe(19)
+  })
+
+  test('reserves enough project slots for multiple unique core focuses up to the project cap', () => {
+    const f = createTargetingFixture(), base = buildWritingFocus(f)[0]
+    const focus = [] as ReturnType<typeof buildWritingFocus>
+    for (let projectIndex = 0; projectIndex < 4; projectIndex += 1) {
+      const scopeId = `sparse-core-project-${projectIndex}`
+      const evidenceId = `${scopeId}-fact`
+      f.resume.timeline.push({scopeId, kind: 'project', organization: '甲公司', title: `项目${projectIndex}`,
+        start: '2025', end: null, evidenceIds: [evidenceId]})
+      f.resume.evidenceAtoms.push({...f.business, evidenceId, sourceScopeId: scopeId, claimType: 'action',
+        verbatimText: `设计AI即时辅导项目${projectIndex}能力并明确使用边界。`,
+        normalizedClaim: `设计AI即时辅导项目${projectIndex}能力并明确使用边界。`,
+        riskFlags: [], status: 'source_supported', sourceSpan: {start: 600 + projectIndex * 30, end: 625 + projectIndex * 30}})
+      focus.push({...base, focusId: `focus-${scopeId}`, targetId: `job:task:${scopeId}`, priority: 'core',
+        evidenceIds: [evidenceId], coverageKey: `focus-${scopeId}`})
+    }
+    const match = projectLegacyMatch(f.fit, f.targets, f.resume, f.job)
+    const strategy = buildAdaptiveStrategy({...f, match, writingFocus: focus})
+    expect(strategy.profile.evidenceRichness).toBe('sparse')
+    expect(strategy.policy.hardProjectMax).toBe(4)
   })
 
   test('same source resume selects different project facts for different job focuses', () => {
