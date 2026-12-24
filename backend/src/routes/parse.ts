@@ -1,3 +1,4 @@
+import {randomUUID, createHash} from 'node:crypto'
 import { Elysia, t } from 'elysia'
 import { RequestAuthError, resolveRequestUser, type RequestUserContext } from '@/auth/request-context'
 import { env, getOcrEnvStatus } from '@/config/env'
@@ -5,6 +6,8 @@ import { createSupabaseRestClient } from '@/repositories/supabase/client'
 import { OcrParseWorkflow } from '@/workflows/ocr-parse-workflow'
 import { OcrProviderError, type OcrFileType, type OcrPurpose } from '@/services/ocr/types'
 import type { ApiResponse } from '@/types'
+import {readGuestAccess,GuestAccessError,GUEST_ACCESS_HEADER} from '@/services/guest-generation-access'
+import {guestGenerationRepository,GuestGenerationRepositoryError} from '@/repositories/guest-generation-repository'
 
 const IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg'])
 const PDF_MIME_TYPES = new Set(['application/pdf'])
@@ -130,23 +133,15 @@ async function parseDocument(
   fileType: OcrFileType,
 ) {
   let userContext: RequestUserContext
-
-  try {
+  let guestAccess: Awaited<ReturnType<typeof readGuestAccess>> | null = null
+  // An explicit capability always selects the restricted principal, including local auth bypass.
+  if (Object.keys(headers).some(key => key.toLowerCase() === GUEST_ACCESS_HEADER)) {
+    guestAccess = await readGuestAccess(headers)
+    if (purpose !== 'resume' || fileType !== 'pdf') throw new GuestAccessError('INVALID_GUEST_PARSE','游客仅支持简历PDF解析',400)
+    if (body.storage_path || body.bucket || !body.content_base64) throw new GuestAccessError('INVALID_GUEST_PARSE','游客 OCR 必须直传 PDF',400)
+    userContext = {userId: guestAccess.userId,useServiceRole:false}
+  } else {
     userContext = await resolveRequestUser(headers)
-  } catch (error) {
-    const allowsGuestInlineResume = purpose === 'resume'
-      && body.landing === true
-      && Boolean(body.content_base64)
-      && !body.storage_path
-
-    if (!(error instanceof RequestAuthError) || !allowsGuestInlineResume) {
-      throw error
-    }
-
-    userContext = {
-      userId: 'landing-guest',
-      useServiceRole: false,
-    }
   }
   const buffer = await getParseBuffer(body, userContext)
   const validationError = validateFile({
@@ -160,18 +155,53 @@ async function parseDocument(
   if (validationError) {
     throw new OcrProviderError('OCR_UNSUPPORTED_FILE', validationError)
   }
+  if (fileType === 'pdf' && buffer.subarray(0,4).toString('ascii') !== '%PDF') {
+    throw new OcrProviderError('OCR_UNSUPPORTED_FILE', '文件内容不是有效的 PDF')
+  }
 
+  let guestFileHash: string | undefined
+  let parseId: string | undefined
+  if (guestAccess) {
+    if (buffer.subarray(0,4).toString('ascii') !== '%PDF') throw new OcrProviderError('OCR_UNSUPPORTED_FILE','文件内容不是 PDF')
+    guestFileHash = createHash('sha256').update(buffer).digest('hex')
+    const reservation = await guestGenerationRepository.reserveParse(guestAccess.sessionId,guestAccess.tokenHash,guestFileHash,randomUUID())
+    if (!reservation.parse_id) throw new GuestAccessError('GUEST_OCR_ALREADY_USED','游客 OCR 额度已使用',409)
+    parseId = reservation.parse_id
+    if (!reservation.reserved) {
+      const cached = await guestGenerationRepository.loadParseResult(guestAccess.sessionId,guestAccess.tokenHash,guestFileHash,parseId)
+      if (cached) return cached
+      const session=await guestGenerationRepository.getSessionByTokenHash(guestAccess.tokenHash)
+      if(session?.parse_status==='failed')throw new GuestAccessError('GUEST_OCR_FAILED','访客OCR已失败或中断，请登录后重试',409)
+      throw new GuestAccessError('GUEST_OCR_IN_PROGRESS','该文件已预留解析，请稍后读取结果',409)
+    }
+  }
   const workflow = new OcrParseWorkflow()
-  return workflow.run({
-    fileName: body.file_name,
-    mimeType: body.mime_type,
-    fileType,
-    buffer: buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
-    purpose,
-  })
+  try {
+    const result = await workflow.run({
+      fileName: body.file_name,
+      mimeType: body.mime_type,
+      fileType,
+      buffer: buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
+      purpose,
+      ...(parseId ? {parseId} : {}),
+    })
+    if (guestAccess && guestFileHash && parseId) {
+      if (!await guestGenerationRepository.saveParseResult(guestAccess.sessionId,guestAccess.tokenHash,guestFileHash,parseId,result)) throw new GuestAccessError('GUEST_CAPABILITY_UNAVAILABLE','访客访问凭据已过期',401)
+    }
+    return result
+  } catch (error) {
+    if (guestAccess && guestFileHash && parseId) {
+      const code = error instanceof OcrProviderError ? error.code : 'OCR_PARSE_FAILED'
+      await guestGenerationRepository.failParse(guestAccess.sessionId,guestAccess.tokenHash,guestFileHash,parseId,code)
+    }
+    throw error
+  }
 }
 
 function toErrorResponse(error: unknown) {
+  if (error instanceof GuestAccessError || error instanceof GuestGenerationRepositoryError) {
+    return {status:error.status,response:{success:false,error:{code:error.code,message:error.message}}}
+  }
   if (error instanceof RequestAuthError) {
     return {
       status: error.status,
@@ -257,7 +287,6 @@ export const parseRoutes = new Elysia({ prefix: '/api/v1/parse' })
         bucket: t.Optional(t.String({ minLength: 1, description: 'Supabase Storage bucket' })),
         storage_path: t.Optional(t.String({ minLength: 1, description: 'Supabase Storage object path' })),
         size_bytes: t.Optional(t.Number({ description: '文件大小' })),
-        landing: t.Optional(t.Boolean({ description: '是否为 Landing 未登录上传' })),
       }),
       detail: {
         summary: '解析简历 PDF',
@@ -289,7 +318,6 @@ export const parseRoutes = new Elysia({ prefix: '/api/v1/parse' })
         bucket: t.Optional(t.String({ minLength: 1, description: 'Supabase Storage bucket' })),
         storage_path: t.Optional(t.String({ minLength: 1, description: 'Supabase Storage object path' })),
         size_bytes: t.Optional(t.Number({ description: '文件大小' })),
-        landing: t.Optional(t.Boolean({ description: '是否为 Landing 未登录上传' })),
       }),
       detail: {
         summary: '解析 JD 图片',

@@ -98,7 +98,7 @@ test('client supplied private interview basis is stripped even on legacy history
   expect(saved.process_result).not.toHaveProperty('server_interview_basis')
 })
 
-test('topic-only changes invalidate interview dependency and survive outside the four questions', async () => {
+test('topic-only changes invalidate interview dependency but undelivered topic evidence stays out of context', async () => {
   const f = setup()
   f.generated.preparationTopics = [{topicId: 'topic', scopeId: f.atom.sourceScopeId, subject: '辅导效果', dimensions: ['definition'],
     sourceEvidenceIds: ['uncertain-outcome'], sourceSpans: [{sourceBlockId: f.atom.sourceBlockId, start: 0, end: 8}],
@@ -119,6 +119,6 @@ test('topic-only changes invalidate interview dependency and survive outside the
   expect(second.data.preparation_topics?.[0]?.preparationFocus).toContain('取数来源')
   expect(resumeStageCacheKey('interview', 'owner', dependencies[0])).not.toBe(resumeStageCacheKey('interview', 'owner', dependencies[1]))
   const context = buildInterviewContext(currentInterviewSnapshot(f.generated, history()))
-  expect(context.preparationTopics).toHaveLength(1)
+  expect(context.preparationTopics).toHaveLength(0)
   expect(context.resumeEvidenceBundle.evidenceAtoms.some(atom => atom.evidenceId === 'uncertain-outcome')).toBe(false)
 })

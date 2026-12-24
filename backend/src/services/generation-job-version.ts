@@ -1,8 +1,14 @@
 import type {GenerationJob, GenerationJobPayload} from '@/types/generation-job'
-import {resumeStageFingerprint} from '@/v5/stage-fingerprints'
+import {resumeStageFingerprint, type ResumeCachedStage} from '@/v5/stage-fingerprints'
 
 const stageFields=[['extraction','analysis'],['matching','matching'],['generation','optimized'],['interview','interview']] as const
 export function currentGenerationStageFingerprints() {return Object.fromEntries(stageFields.map(([stage])=>[stage,resumeStageFingerprint(stage)])) as NonNullable<GenerationJobPayload['stageFingerprints']>}
+
+/** The worker has validated all retained checkpoints before executing this stage. */
+export function completedStageFingerprints(payload: GenerationJobPayload, stage: ResumeCachedStage) {
+  return payload.stageFingerprints ? {...payload.stageFingerprints, [stage]: resumeStageFingerprint(stage)}
+    : currentGenerationStageFingerprints()
+}
 
 export class GenerationJobVersionError extends Error {
   readonly code = 'GENERATION_VERSION_CHANGED'
@@ -52,7 +58,7 @@ export function generationJobRetryChanges(job: GenerationJob, fingerprint: strin
   const reset = job.payload.releaseFingerprint !== fingerprint && !hasCompletedGeneration(job.payload)
   return {
     status: 'queued', error: null, lease_token: null, lease_expires_at: now,
-    ...(reset ? {stage: 'analysis', payload: {input: job.payload.input, releaseFingerprint: fingerprint}}
+    ...(reset ? {stage: 'analysis', payload: {input: job.payload.input, ...(job.payload.scorePolicy ? {scorePolicy: job.payload.scorePolicy} : {}), releaseFingerprint: fingerprint}}
       : job.payload.failure ? {payload: withoutGenerationFailure(job.payload)} : {}),
   }
 }

@@ -146,9 +146,10 @@ export interface MatchAnalysis {
   requirement_judgments?: import('@/v5/targeting/judgments').RequirementJudgmentBundle
   experience_duration?: import('@/v5/experience-duration').ExperienceDuration
   action_plan?: import('@/shared/resume-actions').ResumeActionPlan
-  score_formula_version?: 'match-score-v1' | 'match-score-v2' | 'match-score-v3'
+  score_formula_version?: 'match-score-v1' | 'match-score-v2' | 'match-score-v3' | 'match-score-v4'
   score_calibration_status?: 'pending' | 'calibrated' | 'rules_based'
   score_basis?: 'current_material_requirement_coverage'
+  score_status?: import('@/shared/job-analysis').MatchScoreStatus
   score_confidence?: 'high' | 'medium' | 'low'
   requirement_analysis?: RequirementAnalysis
   match_score: number | null
@@ -188,6 +189,7 @@ export interface InterviewStoryRecommendation {
 }
 
 export interface InterviewSuggestions {
+  based_on_document?: {documentId: string; revision: number; resolvedDigest?: string}
   presentation?: InterviewPresentation
   preparation_topics?: import('@/v5/writing/information-routing').InterviewPreparationTopic[]
   questions: string[]
@@ -344,6 +346,7 @@ export interface ResultSessionProgressRecord {
 }
 
 export interface ResumeHistoryRecord {
+  interview_task?: {status: 'pending' | 'done' | 'failed' | 'stale'}
   commit_ack?: {commit_id: string; document_id: string | null; revision: number | null; resolved_digest: string | null}
   id: string
   position: string
@@ -401,13 +404,17 @@ export interface SaveResumeHistoryInput {
   completion_edit?: unknown
   expected_document?: {documentId: string; revision: number; resolvedDigest?: string}
   commit_id?: string
-  /** 服务端生成链路（生成任务 worker）写入：内容由服务端产出，不走客户端编辑校验。 */
+  /** Service/internal only; never accepted from HTTP input. */
   server_generated?: boolean
+  /** Service/internal only; used solely by explicit saveGenerated repository path. */
+  generation_origin?: {jobId:string; inputDigest:string}
   /** 只由服务端生成基准加载。 */
   action_baseline?: {actionPlan: import('@/shared/resume-actions').ResumeActionPlan; resolvedPlan: import('@/shared/resume-actions').ResolvedResumeActionPlan;
     review?: import('@/shared/resume-actions').ResumeActionReview; changeManifest?: import('@/shared/resume-actions').ResumeChangeManifest; identityState?: import('@/shared/resume-actions').ResumeIdentityState; deliveryState?: import('@/shared/resume-actions').ResumeDeliveryState; interviewBasis?: import('@/v5/types').InterviewGenerationBasis; matching?: unknown}
   /** 仅服务端从已归属的生成记录读取，HTTP 不接收该字段。 */
   completion_baseline?: import('@/shared/resume-completion').ResumeCompletionDocument
+  /** 仅后台生成任务可以登记首版面试建议。 */
+  interview_task_version?: string
   result_context?: ResultSessionContextRecord
   progress?: ResultSessionProgressRecord
   card_color?: string | null

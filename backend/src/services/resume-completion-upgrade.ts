@@ -94,7 +94,11 @@ export function upgradeResumeCompletion(history: ResumeHistoryRecord, expected: 
       provenance: {documentId: old.documentId, revision: old.revision, gapId: gap.gapId}}]
     retired.push({gapId: gap.gapId, detailId: gap.detailId, topicId: topic.topicId})
   }
-  const withHint = <T extends CompletionGap>(gap: T): T => ({...gap, hint: renderCompletionHint({...gap, hint: undefined})})
+  const withHint = <T extends CompletionGap>(gap: T): T => {
+    const upgraded = {...gap, hint: renderCompletionHint({...gap, hint: undefined})}
+    delete upgraded.candidates
+    return upgraded
+  }
   const blocks = structuredClone(old.blocks).map(block => ({...block, segments: block.segments.flatMap((segment): ResumeCompletionSegment[] => {
     if (segment.kind === 'text') return [segment] // A user's whole-line rewrite is never regex-cleaned.
     if (segment.kind !== 'dependent_claim') {

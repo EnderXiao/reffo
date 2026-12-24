@@ -1,5 +1,4 @@
 import {act, fireEvent, render, screen} from '@testing-library/react'
-import {GENERATION_PRESENTATION_STEP_DURATION_MS} from '@/pages/create/constants/generationPresentation'
 import GenerationStageH5 from '../index'
 
 jest.mock('@/components/business/HomeCardDeck/HomeScoreCard.h5', () => ({
@@ -18,7 +17,7 @@ describe('GenerationStageH5', () => {
     positionName: '前端工程师',
     baseLocation: '上海',
     monogram: '我',
-    phase: 'analyzing' as const,
+    phase: 'resume_analysis' as const,
   }
 
   test('只接收展示状态并渲染生成态内容', () => {
@@ -26,6 +25,7 @@ describe('GenerationStageH5', () => {
 
     expect(screen.getByTestId('create-analysis-stage')).toBeTruthy()
     expect(screen.getByTestId('generation-card')).toBeTruthy()
+    for (const label of ['分析简历', '分析 JD', '人岗匹配']) expect(screen.getAllByText(label).length).toBeGreaterThan(0)
     expect(screen.getByText('正在为你的目标岗位量身定做相契简历……')).toBeTruthy()
     expect(screen.getAllByText('我的简历')).toHaveLength(1)
     expect(screen.getByTestId('generation-title-reel-track').getAttribute('data-reel-count')).toBe('4')
@@ -40,6 +40,7 @@ describe('GenerationStageH5', () => {
           positionName: 'web 前端',
           baseLocation: 'web 前端',
           monogram: 'W',
+          phase: 'resume_analysis',
         }}
         onCancelGeneration={jest.fn()}
       />,
@@ -64,35 +65,21 @@ describe('GenerationStageH5', () => {
     }
   })
 
-  test('loading 三阶段独立依次激活并完整播放', () => {
-    jest.useFakeTimers()
-    try {
-      const onPresentationComplete = jest.fn()
-      render(
-        <GenerationStageH5
-          state={{...state, phase: 'generating'}}
-          onCancelGeneration={jest.fn()}
-          onPresentationComplete={onPresentationComplete}
-        />,
-      )
+  test.each([
+    ['resume_analysis', 'generation-progress-resume_analysis', 'active'],
+    ['job_analysis', 'generation-progress-job_analysis', 'active'],
+    ['matching', 'generation-progress-matching', 'active'],
+    ['generation', 'generation-progress-matching', 'done'],
+  ] as const)('阶段 %s 由 task phase 驱动进度', (phase, activeStep, status) => {
+    render(
+      <GenerationStageH5
+        state={{...state, phase}}
+        onCancelGeneration={jest.fn()}
+      />,
+    )
 
-      expect(screen.getByTestId('generation-presentation-analyzing').getAttribute('data-status')).toBe('active')
-      expect(screen.getByTestId('generation-presentation-matching').getAttribute('data-status')).toBe('pending')
-
-      act(() => { jest.advanceTimersByTime(GENERATION_PRESENTATION_STEP_DURATION_MS) })
-      expect(screen.getByTestId('generation-presentation-analyzing').getAttribute('data-status')).toBe('done')
-      expect(screen.getByTestId('generation-presentation-matching').getAttribute('data-status')).toBe('active')
-
-      act(() => { jest.advanceTimersByTime(GENERATION_PRESENTATION_STEP_DURATION_MS) })
-      expect(screen.getByTestId('generation-presentation-matching').getAttribute('data-status')).toBe('done')
-      expect(screen.getByTestId('generation-presentation-generating').getAttribute('data-status')).toBe('active')
-      expect(onPresentationComplete).not.toHaveBeenCalled()
-
-      act(() => { jest.advanceTimersByTime(GENERATION_PRESENTATION_STEP_DURATION_MS) })
-      expect(onPresentationComplete).toHaveBeenCalledTimes(1)
-    } finally {
-      jest.useRealTimers()
-    }
+    expect(screen.getByTestId(activeStep).getAttribute('data-status')).toBe(status)
+    expect(screen.queryByTestId('generation-presentation-analyzing')).toBeNull()
   })
 
   test('通过 header 插槽承载页面私有头部', () => {

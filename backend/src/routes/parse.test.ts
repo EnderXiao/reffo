@@ -143,20 +143,15 @@ describe('parseRoutes storage upload flow', () => {
     })
   })
 
-  test('allows unauthenticated inline resume parsing for Landing', async () => {
+  test('rejects legacy landing flag without an authorized user or guest capability', async () => {
     const response = await parseRoutes.handle(new Request('http://localhost/api/v1/parse/resume-file', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        file_name: 'resume.pdf',
-        mime_type: 'application/pdf',
-        content_base64: 'JVBERg==',
-        landing: true,
-      }),
+      body: JSON.stringify({file_name: 'resume.pdf', mime_type: 'application/pdf', content_base64: 'JVBERg==', landing: true}),
     }))
 
-    expect(response.status).not.toBe(401)
-    expect(workflowInputs).toHaveLength(1)
+    expect(response.status).toBe(401)
+    expect(workflowInputs).toHaveLength(0)
   })
 
   test.each([undefined, 'Bearer stale-token'])('parses local inline resumes without cloud auth (%s)', async authorization => {

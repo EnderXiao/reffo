@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useState} from 'react'
+import {useMemo} from 'react'
 import {Text, View} from '@tarojs/components'
 import type {ReactNode} from 'react'
 import HomeScoreCard from '@/components/business/HomeCardDeck/HomeScoreCard.h5'
@@ -10,7 +10,6 @@ import {
 import {useVisualTier} from '@/utils'
 import {
   GENERATION_PRESENTATION_PHASES,
-  GENERATION_PRESENTATION_STEP_DURATION_MS,
   type GenerationPresentationPhase,
 } from '@/pages/create/constants/generationPresentation'
 import './index.h5.scss'
@@ -22,14 +21,13 @@ export interface GenerationStageState {
   baseLocation: string
   monogram: string
   cardSeed?: string
-  phase: 'analyzing' | 'matching' | 'generating'
+  phase: GenerationPresentationPhase | 'generation' | 'interview' | 'saving'
 }
 
 export interface GenerationStageH5Props {
   state: GenerationStageState
   onCancelGeneration: () => void
   onContinueInBackground?: () => void | Promise<void>
-  onPresentationComplete?: () => void
   header?: ReactNode
 }
 
@@ -37,11 +35,16 @@ export default function GenerationStageH5({
   state,
   onCancelGeneration,
   onContinueInBackground,
-  onPresentationComplete,
   header,
 }: GenerationStageH5Props) {
   const {tier: visualTier} = useVisualTier({benchmark: false})
-  const [presentationPhase, setPresentationPhase] = useState<GenerationPresentationPhase>('analyzing')
+  const presentationPhase: GenerationPresentationPhase =
+    state.phase === 'resume_analysis' || state.phase === 'job_analysis' || state.phase === 'matching'
+      ? state.phase
+      : 'matching'
+  const phaseIndex = GENERATION_PRESENTATION_PHASES.indexOf(presentationPhase)
+  const matchingComplete = state.phase === 'generation' || state.phase === 'interview' || state.phase === 'saving'
+  const phaseTitle = ['分析简历', '分析 JD', '人岗匹配'][phaseIndex]
   const titleReelItems = useMemo(() => {
     const items = [
       state.resumeTitle.trim() || '源简历',
@@ -81,18 +84,6 @@ export default function GenerationStageH5({
     }
   }, [state.baseLocation, state.cardSeed, state.companyName, state.monogram, state.positionName, state.resumeTitle])
 
-  useEffect(() => {
-    const timers = GENERATION_PRESENTATION_PHASES.slice(1).map((phase, index) => (
-      setTimeout(() => setPresentationPhase(phase), GENERATION_PRESENTATION_STEP_DURATION_MS * (index + 1))
-    ))
-    const completionTimer = setTimeout(() => onPresentationComplete?.(), GENERATION_PRESENTATION_STEP_DURATION_MS * GENERATION_PRESENTATION_PHASES.length)
-
-    return () => {
-      timers.forEach(timer => clearTimeout(timer))
-      clearTimeout(completionTimer)
-    }
-  }, [onPresentationComplete])
-
   return (
     <View className='reffo-create-generation' data-testid='create-analysis-stage' aria-busy='true' aria-live='polite'>
       <View className='reffo-create-generation__backdrop' />
@@ -111,7 +102,7 @@ export default function GenerationStageH5({
           </View>
           <View className='reffo-create-generation__copy'>
             <View className='reffo-create-generation__title'>
-              <Text className='reffo-create-generation__title-accent'>正在分析</Text>
+              <Text className='reffo-create-generation__title-accent'>{phaseTitle}</Text>
               <View className='reffo-create-generation__title-reel' aria-hidden='true'>
                 <View
                   className='reffo-create-generation__title-reel-track'
@@ -134,11 +125,11 @@ export default function GenerationStageH5({
               {GENERATION_PRESENTATION_PHASES.map((phase, index) => (
                 <View
                   key={phase}
-                  className={`reffo-create-generation__step ${presentationPhase === phase ? 'reffo-create-generation__step--active' : ''} ${index < GENERATION_PRESENTATION_PHASES.indexOf(presentationPhase) ? 'reffo-create-generation__step--done' : ''}`}
-                  data-testid={`generation-presentation-${phase}`}
-                  data-status={presentationPhase === phase ? 'active' : index < GENERATION_PRESENTATION_PHASES.indexOf(presentationPhase) ? 'done' : 'pending'}
+                  className={`reffo-create-generation__step ${presentationPhase === phase && !matchingComplete ? 'reffo-create-generation__step--active' : ''} ${index < phaseIndex || (matchingComplete && index === phaseIndex) ? 'reffo-create-generation__step--done' : ''}`}
+                  data-testid={`generation-progress-${phase}`}
+                  data-status={matchingComplete && index === phaseIndex ? 'done' : presentationPhase === phase ? 'active' : index < phaseIndex ? 'done' : 'pending'}
                 >
-                  <View className='reffo-create-generation__step-dot' /><Text>{['分析源简历', '分析目标岗位', '匹配人岗差异'][index]}</Text>
+                  <View className='reffo-create-generation__step-dot' /><Text>{['分析简历', '分析 JD', '人岗匹配'][index]}</Text>
                 </View>
               ))}
             </View>

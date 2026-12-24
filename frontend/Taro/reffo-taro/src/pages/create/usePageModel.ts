@@ -1,8 +1,10 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
+import {useDidHide, useDidShow} from '@tarojs/taro'
 import {
   useHistoryStore,
   useLandingFlowStore,
   resumeWorkspaceActions,
+  useAuthStore,
   useResumeWorkspaceStore,
   useSourceResumeStore,
 } from '@/store'
@@ -48,11 +50,14 @@ import {useCreateFlowRoute} from './model/useCreateFlowRoute'
 import {
   createGenerationRequestId,
   generationTasksApi,
-  subscribeGenerationTaskEvents,
+  retainGenerationTaskSync,
+  getGenerationTaskSessionKey,
+  type GenerationTaskPrincipal,
   type GenerationTask,
 } from '@/services/backgroundGeneration'
+import {ensureGuestGenerationSession} from '@/services/guestGenerationSession'
+import {isLocalRuntimeEnvironment} from '@/services/runtime-config'
 import {useBackgroundGenerationStore} from '@/store/backgroundGenerationStore'
-import {resumeApi} from '@/services/resume'
 import * as jobMetadataUtils from './utils/jobMetadata'
 
 export interface CreatePageViewModel {
@@ -84,7 +89,6 @@ export interface CreatePageViewModel {
   handleReturnHome: () => Promise<void>
   handleCancelGeneration: () => void
   handleContinueInBackground: () => Promise<void>
-  handleGenerationPresentationComplete: () => void
   handleClose: () => void
   isLandingFlow: boolean
   handleLandingSkip: () => Promise<void>
@@ -356,7 +360,7 @@ function buildGenerationState(args: {
     ),
     ...(cardSeed ? {cardSeed} : {}),
     detailItems,
-    phase: 'analyzing',
+    phase: 'resume_analysis',
   }
 }
 
@@ -369,6 +373,7 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
   const setWorkspaceJobDescription = useResumeWorkspaceStore(state => state.setJobDescription)
   const setWorkspaceAnalysis = useResumeWorkspaceStore(state => state.setAnalysis)
   const setWorkspaceMatching = useResumeWorkspaceStore(state => state.setMatching)
+  const isAuthenticated = Boolean(useAuthStore(state => state.session))
   const initialLandingFlow = useLandingFlowStore.getState()
   const isLandingFlow = useLandingFlowStore(state => state.source === 'landing')
   const shouldAutoGenerateLanding = isLandingFlow && (
@@ -384,10 +389,11 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
   const jobAttachmentProgressTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const generationRequestRef = useRef(0)
   const generationTaskRef = useRef<string | null>(null)
+  const taskPrincipalFromTaskIdRef = useRef(new Map<string, GenerationTaskPrincipal>())
+  const releaseGenerationSyncRef = useRef<(() => void) | null>(null)
+  const resumeGenerationSyncRef = useRef<(() => void) | null>(null)
+  const wakeGenerationRef = useRef<(() => void) | null>(null)
   const generationTaskStatusRef = useRef<GenerationTask['status'] | null>(null)
-  const generationPresentationPromiseRef = useRef<Promise<void> | null>(null)
-  const generationPresentationResolveRef = useRef<(() => void) | null>(null)
-  const generationPresentationCompletedRef = useRef(false)
   const backgroundNavigationRef = useRef(false)
   const workspaceGenerationRunRef = useRef<number | null>(null)
   const autoGenerateStartedRef = useRef(false)
@@ -450,13 +456,14 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
       uploadRequestRef.current += 1
       jobAttachmentRequestRef.current += 1
       generationRequestRef.current += 1
-      generationPresentationResolveRef.current?.()
-      generationPresentationResolveRef.current = null
-      generationPresentationPromiseRef.current = null
+      releaseGenerationSyncRef.current?.()
+      releaseGenerationSyncRef.current = null
+      resumeGenerationSyncRef.current = null
+      wakeGenerationRef.current?.()
       const taskId = generationTaskRef.current
       const taskStatus = generationTaskStatusRef.current
       if (taskId && (taskStatus === 'queued' || taskStatus === 'running') && !backgroundNavigationRef.current) {
-        void generationTasksApi.action(taskId, 'cancel').catch(() => undefined)
+        void generationTasksApi.action(taskId, 'cancel', taskPrincipalFromTaskIdRef.current.get(taskId) ?? 'user').catch(() => undefined)
       }
       if (workspaceGenerationRunRef.current != null) {
         resumeWorkspaceActions.cancelGeneration(workspaceGenerationRunRef.current)
@@ -859,6 +866,7 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
       const {pickAndParseResumeFile} = await import('@/utils/resume-file-upload')
       const parsedFile = await pickAndParseResumeFile({
         isActive: () => uploadRequestRef.current === requestId,
+        beforePdfUpload: isAuthenticated ? undefined : ensureGuestGenerationSession,
         onFileSelected: selectedFile => {
           const pendingFile: UploadedResumeFile = {
             name: selectedFile.name,
@@ -1034,7 +1042,7 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
   }
 
   const handlePrimaryAction = async () => {
-    if (currentStep === 'resumeSummary') {
+    if (currentStep === 'resumeSummary' && !(isLandingFlow && shouldAutoGenerateLanding)) {
       if (!latestSourceResume) {
         await transitionToStep('resumeUpload', 'back')
         return true
@@ -1044,7 +1052,7 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
       return true
     }
 
-    if (!canSaveCurrentStep) {
+    if (!canSaveCurrentStep && !(isLandingFlow && shouldAutoGenerateLanding)) {
       feedback.message(
         currentStep === 'resumeUpload'
           ? '请先填写或整理 Markdown 简历'
@@ -1058,7 +1066,7 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
       return false
     }
 
-    if (currentStep === 'resumeUpload') {
+    if (currentStep === 'resumeUpload' && !(isLandingFlow && shouldAutoGenerateLanding)) {
       setIsSavingCurrentStep(true)
 
       try {
@@ -1142,43 +1150,36 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
 
     setIsSavingCurrentStep(true)
     const requestId = generationRequestRef.current + 1
+    const requestOwnerId = useAuthStore.getState().session?.user.id
+    let requestPrincipal: GenerationTaskPrincipal = requestOwnerId ? 'user' : 'guest'
     const generationSeed = createGenerationRequestId()
     generationRequestRef.current = requestId
     backgroundNavigationRef.current = false
     generationTaskRef.current = null
     generationTaskStatusRef.current = null
-    const presentationAlreadyCompleted = generationPresentationCompletedRef.current
-    generationPresentationCompletedRef.current = false
-    const generationPresentationPromise = new Promise<void>(resolve => {
-      generationPresentationResolveRef.current = resolve
-      if (presentationAlreadyCompleted) {
-        resolve()
-        generationPresentationResolveRef.current = null
-      }
-    })
-    generationPresentationPromiseRef.current = generationPresentationPromise
     const workspaceRunId = resumeWorkspaceActions.startGeneration('analyzing')
     workspaceGenerationRunRef.current = workspaceRunId
     setGenerationError(null)
-    const waitForGenerationPresentation = async () => {
-      await generationPresentationPromise
-      return generationRequestRef.current === requestId && !backgroundNavigationRef.current
-    }
 
     try {
       // Landing must analyze the resume explicitly selected in the onboarding deck.
+      let resolvedSourceResume = latestSourceResume
+      if (!isLandingFlow && !resolvedSourceResume?.resumeMarkdown.trim()) {
+        await loadLatestSourceResume({force: true})
+        resolvedSourceResume = useSourceResumeStore.getState().latestSourceResume
+      }
       const resumeMarkdown = isLandingFlow
         ? landingResume?.markdown.trim() || ''
-        : latestSourceResume?.resumeMarkdown.trim() ||
+        : resolvedSourceResume?.resumeMarkdown.trim() ||
           workspaceSourceResume.trim() ||
           resumeUploadState.markdown.trim()
       const resumeParseId = isLandingFlow ? landingResume?.parseId
-        : latestSourceResume?.resumeMarkdown.trim() ? latestSourceResume.parseId ?? undefined
+        : resolvedSourceResume?.resumeMarkdown.trim() ? resolvedSourceResume.parseId ?? undefined
         : resumeUploadState.markdown.trim() === resumeMarkdown ? resumeUploadState.parseId : undefined
       const jdParseId = jobDescriptionState.parseId || (isLandingFlow ? landingJob?.parseId : undefined)
       const parseTrace = {
         ...(resumeParseId ? {resumeParseId} : {}),
-        ...(jdParseId ? {jdParseId} : {}),
+        ...(isAuthenticated && jdParseId ? {jdParseId} : {}),
       }
       const jdText = buildJobDescriptionPayload(jobDescriptionState)
 
@@ -1190,10 +1191,10 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
         buildGenerationState({
           latestSourceResumeTitle: isLandingFlow
             ? landingResume?.title
-            : latestSourceResume?.title,
+            : resolvedSourceResume?.title,
           fallbackResumeFileName: isLandingFlow
             ? landingResume?.fileName
-            : latestSourceResume?.originalFileName,
+            : resolvedSourceResume?.originalFileName,
           jobDescriptionState,
           cardSeed: generationSeed,
         }),
@@ -1202,251 +1203,186 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
       setWorkspaceSourceResume(resumeMarkdown)
       setWorkspaceJobDescription(jdText)
 
-      if (!isLandingFlow) {
-        let task = await generationTasksApi.create({
-          request_id: generationSeed, resume_markdown: resumeMarkdown, jd_text: jdText,
-          ...(resumeParseId ? {resume_parse_id: resumeParseId} : {}),
-          ...(jdParseId ? {jd_parse_id: jdParseId} : {}),
-          company: jobDescriptionState.companyName.trim(), position: jobDescriptionState.positionName.trim(),
-          location: jobDescriptionState.baseLocation.trim(),
-        })
-        useBackgroundGenerationStore.getState().upsert(task)
-        track('click_generate', {
-          task_id: task.id,
-          flow: isLandingFlow ? 'landing' : 'create',
-          company: jobDescriptionState.companyName.trim(),
-          position: jobDescriptionState.positionName.trim(),
-        })
+      if (requestPrincipal === 'guest' && !isLandingFlow && await isLocalRuntimeEnvironment()) requestPrincipal = 'user'
+      if (requestPrincipal === 'guest') await ensureGuestGenerationSession()
+      if (generationRequestRef.current !== requestId || useAuthStore.getState().session?.user.id !== requestOwnerId) return false
+
+      const presetJdId = isLandingFlow ? landingJob?.id || 'software' : undefined
+      const taskPrincipal = requestPrincipal
+      const principalKey = getGenerationTaskSessionKey(taskPrincipal)
+      const task = await generationTasksApi.create({
+        request_id: generationSeed,
+        resume_markdown: resumeMarkdown,
+        ...(!presetJdId ? {jd_text: jdText} : {}),
+        ...(presetJdId ? {preset_jd_id: presetJdId, landing: true} : {}),
+        ...(resumeParseId ? {resume_parse_id: resumeParseId} : {}),
+        ...(taskPrincipal === 'user' && jdParseId ? {jd_parse_id: jdParseId} : {}),
+        company: jobDescriptionState.companyName.trim(),
+        position: jobDescriptionState.positionName.trim(),
+        location: jobDescriptionState.baseLocation.trim(),
+      }, taskPrincipal)
+      if (getGenerationTaskSessionKey(taskPrincipal) !== principalKey || generationRequestRef.current !== requestId) {
         if (generationRequestRef.current !== requestId) {
-          if (task.status === 'queued' || task.status === 'running') {
-            void generationTasksApi.action(task.id, 'cancel')
-              .then(cancelled => useBackgroundGenerationStore.getState().upsert(cancelled))
-              .catch(() => feedback.error('取消失败，请在首页查看任务'))
-          }
-          return false
+          void generationTasksApi.action(task.id, 'cancel', taskPrincipal).catch(() => undefined)
         }
-        generationTaskRef.current = task.id
-        generationTaskStatusRef.current = task.status
-        let observedTask = task
-        let streamHealthy = false
-        let reconcilePromise: Promise<void> | null = null
-        let notifyTaskUpdate: (() => void) | null = null
-        let taskUpdateTimer: ReturnType<typeof setTimeout> | null = null
-        const consumeTask = (next: GenerationTask) => {
-          if (next.id !== observedTask.id || next.updated_at < observedTask.updated_at) return
-          observedTask = next
-          useBackgroundGenerationStore.getState().upsert(next)
+        return false
+      }
+      taskPrincipalFromTaskIdRef.current.set(task.id, taskPrincipal)
+      useBackgroundGenerationStore.getState().upsert(task)
+      track('click_generate', {
+        task_id: task.id,
+        flow: isLandingFlow ? 'landing' : 'create',
+        company: jobDescriptionState.companyName.trim(),
+        position: jobDescriptionState.positionName.trim(),
+      })
+
+      if (generationRequestRef.current !== requestId) {
+        if (task.status === 'queued' || task.status === 'running') {
+          void generationTasksApi.action(task.id, 'cancel', taskPrincipal)
+            .then(cancelled => useBackgroundGenerationStore.getState().upsert(cancelled))
+            .catch(() => feedback.error('取消失败，请在首页查看任务'))
+        }
+        return false
+      }
+
+      generationTaskRef.current = task.id
+      taskPrincipalFromTaskIdRef.current.set(task.id, taskPrincipal)
+      generationTaskStatusRef.current = task.status
+      let observedTask = task
+      const notifyTaskUpdateRef: {current: (() => void) | null} = {current: null}
+      let taskSyncError: unknown = null
+      const consumeTask = (next: GenerationTask) => {
+        if (generationRequestRef.current !== requestId || getGenerationTaskSessionKey(taskPrincipal) !== principalKey) return
+        if (next.id !== task.id || (next.version ?? 0) < (observedTask.version ?? 0)) return
+        observedTask = next
+        useBackgroundGenerationStore.getState().upsert(next)
+        generationTaskStatusRef.current = next.status
+        const phase = next.substage || (next.stage === 'analysis'
+          ? 'resume_analysis'
+          : next.stage === 'matching' ? 'matching' : next.stage === 'optimized'
+            ? 'generation' : next.stage === 'interview' ? 'interview' : 'saving')
+        setGenerationState(previous => previous ? {...previous, phase} : previous)
+        if (next.substage === 'job_analysis' || next.substage === 'matching') {
+          resumeWorkspaceActions.transitionGeneration(workspaceRunId, 'matching')
+        }
+        notifyTaskUpdateRef.current?.()
+      }
+      consumeTask(task)
+      const retainTaskSync = () => retainGenerationTaskSync({
+        taskId: task.id,
+        principal: taskPrincipal,
+        onTask: consumeTask,
+        onError: error => {
+          if (generationRequestRef.current !== requestId || getGenerationTaskSessionKey(taskPrincipal) !== principalKey) return
+          taskSyncError = error
+          notifyTaskUpdateRef.current?.()
+        },
+        onSessionInvalid: () => {
           if (generationRequestRef.current !== requestId) return
-          generationTaskStatusRef.current = next.status
-          setGenerationState(previous => previous ? {...previous,
-            phase: next.stage === 'analysis' ? 'analyzing' : next.stage === 'matching' ? 'matching' : 'generating'} : previous)
-          notifyTaskUpdate?.()
+          taskSyncError = new Error('生成任务会话已失效')
+          notifyTaskUpdateRef.current?.()
+        },
+        isTaskActive: candidate => candidate.status === 'queued' || candidate.status === 'running',
+      })
+      resumeGenerationSyncRef.current = () => {
+        releaseGenerationSyncRef.current?.()
+        releaseGenerationSyncRef.current = retainTaskSync()
+      }
+      resumeGenerationSyncRef.current()
+      const waitForTaskUpdate = () => new Promise<void>(resolve => {
+        const finish = () => {
+          notifyTaskUpdateRef.current = null
+          wakeGenerationRef.current = null
+          resolve()
         }
-        const waitForTaskUpdate = () => new Promise<void>(resolve => {
-          const finish = () => {
-            if (taskUpdateTimer) clearTimeout(taskUpdateTimer)
-            taskUpdateTimer = null
-            notifyTaskUpdate = null
-            resolve()
-          }
-          notifyTaskUpdate = finish
-          taskUpdateTimer = setTimeout(finish, 1800)
-        })
-        const reconcileTask = () => {
-          if (reconcilePromise) return reconcilePromise
-          reconcilePromise = generationTasksApi.get(observedTask.id).then(next => {
-            if (generationRequestRef.current === requestId) consumeTask(next)
-          }).catch(() => {
-            streamHealthy = false
-          }).finally(() => {
-            reconcilePromise = null
-          })
-          return reconcilePromise
-        }
-        const unsubscribe = subscribeGenerationTaskEvents({
-          onOpen: () => {
-            streamHealthy = true
-            void reconcileTask()
-          },
-          onTask: consumeTask,
-          onError: () => {
-            streamHealthy = false
-          },
-          onClose: () => {
-            streamHealthy = false
-          },
-        })
-        try {
-          while (generationRequestRef.current === requestId) {
-            if (backgroundNavigationRef.current) {
-              await wait(200)
-              continue
-            }
+        notifyTaskUpdateRef.current = finish
+        wakeGenerationRef.current = finish
+      })
 
-            task = observedTask
-            const canEnterResult = (
-              candidate: GenerationTask,
-            ): candidate is GenerationTask & {history_id: string} => (
-              (candidate.status === 'running' || candidate.status === 'completed') &&
-              Boolean(candidate.history_id) &&
-              candidate.stage !== 'analysis' &&
-              candidate.stage !== 'matching'
-            )
-            if (canEnterResult(task)) {
-              if (!await waitForGenerationPresentation()) {
-                if (generationRequestRef.current !== requestId) return false
-                continue
+      try {
+        while (generationRequestRef.current === requestId && getGenerationTaskSessionKey(taskPrincipal) === principalKey) {
+          if (backgroundNavigationRef.current) {
+            await wait(200)
+            continue
+          }
+
+          const currentTask = observedTask
+          if (currentTask.status === 'failed') {
+            throw new Error(currentTask.error || '生成失败，请重试')
+          }
+          if (currentTask.status === 'cancelled') return false
+
+          if (currentTask.progress?.matching === 'done') {
+            const {task: resultTask, history} = await generationTasksApi.result(currentTask.id, taskPrincipal)
+            if (generationRequestRef.current !== requestId || getGenerationTaskSessionKey(taskPrincipal) !== principalKey) return false
+            consumeTask(resultTask)
+
+            const analysis = history?.processResult?.analysis
+            const matching = history?.processResult?.matching
+            if (analysis && matching) {
+              const processResult = buildInitialProcessResult(analysis, matching)
+              setWorkspaceAnalysis(processResult.analysis)
+              setWorkspaceMatching(processResult.matching)
+              const resolvedCompanyName = jobDescriptionState.companyName.trim() || history?.company || ''
+              const resolvedPositionName = jobDescriptionState.positionName.trim() || history?.position || ''
+              const resolvedBaseLocation = jobDescriptionState.baseLocation.trim() || history?.resultContext?.location || ''
+              const initialResultSession: LatestResultSession = {
+                result: processResult,
+                context: {
+                  company: resolvedCompanyName,
+                  position: resolvedPositionName,
+                  location: resolvedBaseLocation,
+                  resumeContent: resumeMarkdown,
+                  jdContent: jdText,
+                  ...parseTrace,
+                  ...(presetJdId ? {presetJdId} : {}),
+                },
+                progress: {
+                  analysis: 'done',
+                  matching: 'done',
+                  optimized: 'pending',
+                  interview: 'pending',
+                },
+                generationJobId: currentTask.id,
+                generationPrincipal: taskPrincipal,
+                ...(taskPrincipal === 'user' && history?.id && !/^(?:JOB|GUEST)-/.test(history.id)
+                  ? {originHistoryId: history.id} : {}),
               }
-              task = observedTask
-              if (!canEnterResult(task)) continue
-              generationTaskRef.current = null
-              generationTaskStatusRef.current = null
-              await route.navigate(routePaths.result, {id: task.history_id, jobId: task.id})
-              return true
-            }
-            if (task.status === 'failed') {
-              generationTaskStatusRef.current = task.status
-              throw new Error(task.error || '生成失败，请重试')
-            }
-            if (task.status === 'cancelled') {
-              generationTaskRef.current = null
-              generationTaskStatusRef.current = null
-              return false
-            }
-            setGenerationState(previous => previous ? {...previous,
-              phase: task.stage === 'analysis' ? 'analyzing' : task.stage === 'matching' ? 'matching' : 'generating'} : previous)
-            await waitForTaskUpdate()
-            if (generationRequestRef.current !== requestId) return false
-            if (backgroundNavigationRef.current) continue
-            if (streamHealthy) continue
-            try {
-              consumeTask(await generationTasksApi.get(observedTask.id))
-            } catch {
-              if (generationRequestRef.current !== requestId) return false
-              if (backgroundNavigationRef.current) continue
-              feedback.message('暂时无法获取进度，任务仍在后台继续')
-              backgroundNavigationRef.current = true
-              try {
-                await route.reset(routePaths.home, {backgroundTaskId: observedTask.id})
-              } catch (error) {
-                if (generationRequestRef.current !== requestId) return false
-                backgroundNavigationRef.current = false
-                feedback.error(error instanceof Error ? error.message : '返回首页失败，请重试')
-                continue
+              await saveLatestResultSession(initialResultSession)
+              if (generationRequestRef.current !== requestId || getGenerationTaskSessionKey(taskPrincipal) !== principalKey) return false
+              if (isLandingFlow) {
+                track('landing_generation_success', {
+                  company: resolvedCompanyName,
+                  position: resolvedPositionName,
+                })
+                await storage.setItem('reffo.landing.seen', '1')
+                if (generationRequestRef.current !== requestId || getGenerationTaskSessionKey(taskPrincipal) !== principalKey) return false
+                useLandingFlowStore.getState().clear()
+                await options.onLandingGenerationComplete?.(initialResultSession)
+                return true
               }
-              generationTaskRef.current = null
-              generationTaskStatusRef.current = null
+
+              await route.navigate(routePaths.result, {
+                ...(history?.id ? {id: history.id} : {}),
+                jobId: currentTask.id,
+                taskPrincipal,
+              })
               return true
             }
           }
-          return false
-        } finally {
-          if (taskUpdateTimer) clearTimeout(taskUpdateTimer)
-          unsubscribe()
+
+          if (taskSyncError) {
+            throw taskSyncError instanceof Error ? taskSyncError : new Error('暂时无法获取任务进度')
+          }
+          await waitForTaskUpdate()
         }
-      }
-
-      const presetJdId = isLandingFlow ? landingJob?.id : undefined
-      const analysis = isLandingFlow
-        ? await resumeApi.analyzeResume(resumeMarkdown, {landing: true, ...parseTrace})
-        : await resumeApi.analyzeResume(resumeMarkdown, parseTrace)
-
-      if (generationRequestRef.current !== requestId) {
         return false
+      } finally {
+        notifyTaskUpdateRef.current?.()
+        releaseGenerationSyncRef.current?.()
+        releaseGenerationSyncRef.current = null
+        resumeGenerationSyncRef.current = null
       }
-
-      resumeWorkspaceActions.transitionGeneration(workspaceRunId, 'matching')
-      setGenerationState(previous => previous ? {...previous, phase: 'matching'} : previous)
-
-      const matching = await resumeApi.matchResume(
-        analysis,
-        presetJdId ? {presetJdId} : jdText,
-        {landing: isLandingFlow, ...parseTrace},
-      )
-
-      if (generationRequestRef.current !== requestId) {
-        return false
-      }
-
-      const parsedJdInfo = matching.jd_structure?.basic_info
-      const extractedJdMetadata = jobMetadataUtils.extractJobMetadataFromOcrText(jobDescriptionState.content)
-      const resolvedCompanyName =
-        jobDescriptionState.companyName.trim() ||
-        jobMetadataUtils.normalizeCompanyNameCandidate(parsedJdInfo?.company || '') ||
-        extractedJdMetadata.companyName
-      const resolvedPositionName =
-        jobDescriptionState.positionName.trim() ||
-        jobMetadataUtils.resolvePositionNameCandidate(parsedJdInfo?.title || '', extractedJdMetadata.positionName)
-      const resolvedBaseLocation =
-        jobDescriptionState.baseLocation.trim() ||
-        jobMetadataUtils.resolveBaseLocationCandidate(
-          [extractedJdMetadata.baseLocation],
-          [
-            resolvedCompanyName,
-            jobMetadataUtils.normalizeCompanyNameCandidate(parsedJdInfo?.company || ''),
-            extractedJdMetadata.companyName,
-            resolvedPositionName,
-          ],
-        )
-
-      setJobDescriptionState(previous => ({
-        ...previous,
-        companyName: resolvedCompanyName || previous.companyName,
-        positionName: resolvedPositionName || previous.positionName,
-        baseLocation: resolvedBaseLocation || previous.baseLocation,
-      }))
-
-      const processResult = buildInitialProcessResult(analysis, matching)
-
-      setGenerationState(previous => previous ? {...previous, phase: 'generating'} : previous)
-
-      setWorkspaceAnalysis(processResult.analysis)
-      setWorkspaceMatching(processResult.matching)
-
-      const initialResultSession: LatestResultSession = {
-        result: processResult,
-        context: {
-          company: resolvedCompanyName,
-          position: resolvedPositionName,
-          location: resolvedBaseLocation,
-          resumeContent: resumeMarkdown,
-          jdContent: jdText,
-          ...parseTrace,
-          ...(presetJdId ? {presetJdId} : {}),
-        },
-        progress: {
-          analysis: 'done',
-          matching: 'done',
-          optimized: 'pending',
-          interview: 'pending',
-        },
-      }
-
-      await saveLatestResultSession(initialResultSession)
-
-      if (generationRequestRef.current !== requestId) {
-        return false
-      }
-
-      if (isLandingFlow) {
-        track('landing_generation_success', {
-          company: resolvedCompanyName,
-          position: resolvedPositionName,
-        })
-        await storage.setItem('reffo.landing.seen', '1')
-        useLandingFlowStore.getState().clear()
-      }
-
-      if (isLandingFlow && options.onLandingGenerationComplete) {
-        await options.onLandingGenerationComplete(initialResultSession)
-        return true
-      }
-
-      if (!await waitForGenerationPresentation()) {
-        return generationRequestRef.current === requestId
-      }
-      await route.navigate(isLandingFlow ? routePaths.landingResult : routePaths.result)
-      return true
     } catch (error) {
       if (generationRequestRef.current !== requestId) {
         return false
@@ -1463,8 +1399,6 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
       feedback.error(message)
       return false
     } finally {
-      generationPresentationPromiseRef.current = null
-      generationPresentationResolveRef.current = null
       if (generationRequestRef.current === requestId) {
         setGenerationState(null)
         setIsSavingCurrentStep(false)
@@ -1478,14 +1412,17 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
       : latestSourceResume?.resumeMarkdown.trim() ||
         workspaceSourceResume.trim() ||
         resumeUploadState.markdown.trim()
+    const jobDescription = isLandingFlow
+      ? landingJob?.content || jobDescriptionState.content
+      : jobDescriptionState.content
 
     if (
       !shouldAutoGenerateLanding ||
       autoGenerateStartedRef.current ||
-      currentStep !== 'jobDescription' ||
+      (!isLandingFlow && currentStep !== 'jobDescription') ||
       (!isLandingFlow && !hasResolvedLatestSourceResume) ||
       !resumeMarkdown ||
-      !jobDescriptionState.content.trim()
+      !jobDescription.trim()
     ) {
       return
     }
@@ -1506,14 +1443,24 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
     shouldAutoGenerateLanding,
   ])
 
+  useDidHide(() => {
+    releaseGenerationSyncRef.current?.()
+    releaseGenerationSyncRef.current = null
+  })
+  useDidShow(() => resumeGenerationSyncRef.current?.())
+
   const handleCancelGeneration = () => {
     generationRequestRef.current += 1
+    releaseGenerationSyncRef.current?.()
+    releaseGenerationSyncRef.current = null
+    resumeGenerationSyncRef.current = null
+    wakeGenerationRef.current?.()
     track('click_cancel_generation', {task_id: generationTaskRef.current})
     backgroundNavigationRef.current = false
     const taskId = generationTaskRef.current
     const taskStatus = generationTaskStatusRef.current
     if (taskId && (taskStatus === 'queued' || taskStatus === 'running')) {
-      void generationTasksApi.action(taskId, 'cancel').then(task => useBackgroundGenerationStore.getState().upsert(task))
+      void generationTasksApi.action(taskId, 'cancel', taskPrincipalFromTaskIdRef.current.get(taskId) ?? 'user').then(task => useBackgroundGenerationStore.getState().upsert(task))
         .catch(() => feedback.error('取消失败，请在首页查看任务'))
     }
     generationTaskRef.current = null
@@ -1540,7 +1487,7 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
     const requestId = generationRequestRef.current
     backgroundNavigationRef.current = true
     try {
-      const task = await generationTasksApi.action(taskId, 'background')
+      const task = await generationTasksApi.action(taskId, 'background', taskPrincipalFromTaskIdRef.current.get(taskId) ?? 'user')
       if (generationRequestRef.current !== requestId || !backgroundNavigationRef.current) {
         return
       }
@@ -1564,11 +1511,6 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
     }
   }
 
-  const handleGenerationPresentationComplete = useCallback(() => {
-    generationPresentationCompletedRef.current = true
-    generationPresentationResolveRef.current?.()
-    generationPresentationResolveRef.current = null
-  }, [])
 
   const handleDeleteHistoryResume = async () => {
     if (!isHistoryEditMode || !editHistoryId) {
@@ -1650,7 +1592,6 @@ export function usePageModel(options: CreatePageModelOptions = {}): CreatePageVi
     handleReturnHome,
     handleCancelGeneration,
     handleContinueInBackground,
-    handleGenerationPresentationComplete,
     handleClose,
     isLandingFlow,
     handleLandingSkip,

@@ -15,10 +15,12 @@ import {toHistorySummaryCardItems, toGenerationTaskCard} from './homeCardData'
 import {useBackgroundGenerationStore} from '@/store/backgroundGenerationStore'
 import {
   generationTasksApi,
-  subscribeGenerationTaskEvents,
+  getGenerationGuestToken,
+  retainGenerationTaskSync,
+  type GenerationTaskPrincipal,
 } from '@/services/backgroundGeneration'
 import {useAuthStore} from '@/store/authStore'
-import {isLocalRuntimeEnvironment} from '@/services/runtime-config'
+import {getPublicRuntimeConfig, isLocalRuntimeEnvironment} from '@/services/runtime-config'
 import {feedback} from '@/utils/feedback'
 import {suppressNextNavigationTransition} from '@/utils/navigation-transition'
 import {
@@ -29,7 +31,6 @@ import {track} from '@/utils/analytics'
 
 const RESULT_RETURN_HOME_STORAGE_KEY = 'reffo.resultReturnHome'
 const NEW_CARD_ID_QUERY_KEY = 'newCardId'
-const GENERATION_TASK_RECONCILIATION_INTERVAL_MS = 15000
 
 interface ReturningHomeState {
   isReturning: boolean
@@ -121,9 +122,10 @@ export function usePageModel(logoSource: string): IndexPageViewModel {
   const historySummaries = useHistoryStore(state => state.historySummaries)
   const generationTasks = useBackgroundGenerationStore(state => state.tasks)
   const generationError = useBackgroundGenerationStore(state => state.error)
-  const refreshTasks = useBackgroundGenerationStore(state => state.refresh)
   const accountId = useAuthStore(state => state.session?.user.id)
+  const hasAuthenticatedSession = Boolean(useAuthStore(state => state.session))
   const notifiedTasksRef = useRef(new Set<string>())
+  const taskPrincipalsRef = useRef(new Map<string, GenerationTaskPrincipal>())
   const historyLoading = useHistoryStore(state => state.loading)
   const loadHistorySummaries = useHistoryStore(state => state.loadHistorySummaries)
   const latestSourceResumeSummary = useSourceResumeStore(state => state.latestSourceResumeSummary)
@@ -149,117 +151,49 @@ export function usePageModel(logoSource: string): IndexPageViewModel {
 
   useEffect(() => scheduleCreateRoutePreload(), [])
 
+  const [pageVisible, setPageVisible] = useState(true)
+  useDidShow(() => setPageVisible(true))
+  useEffect(() => {
+    const visibilityChange = () => setPageVisible(typeof document === 'undefined' || document.visibilityState !== 'hidden')
+    const show = () => setPageVisible(true)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', visibilityChange)
+    if (typeof window !== 'undefined') window.addEventListener('pageshow', show)
+    return () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibilityChange)
+      if (typeof window !== 'undefined') window.removeEventListener('pageshow', show)
+    }
+  }, [])
+
   useEffect(() => {
     let active = true
-    let unsubscribe: (() => void) | undefined
-    let fallbackTimer: ReturnType<typeof setTimeout> | undefined
-    let staleTimer: ReturnType<typeof setTimeout> | undefined
-    let fallbackEnabled = false
-    let streamHealthy = false
-    let fallbackDelay = 15000
-    const hasActiveTasks = () => useBackgroundGenerationStore.getState().tasks.some(task => (
-      task.status === 'queued' || task.status === 'running'
-    ))
-    const reconcileTimer = setInterval(() => {
-      if (!active || !hasActiveTasks() || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
-        return
-      }
-      void refreshTasks()
-    }, GENERATION_TASK_RECONCILIATION_INTERVAL_MS)
-    const clearFallbackTimer = () => {
-      if (fallbackTimer) clearTimeout(fallbackTimer)
-      fallbackTimer = undefined
-    }
-    const scheduleFallback = () => {
-      clearFallbackTimer()
-      if (!active || !fallbackEnabled) return
-      fallbackTimer = setTimeout(async () => {
-        if (!active || !fallbackEnabled) return
-        if (!streamHealthy && hasActiveTasks() && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
-          await refreshTasks()
-          fallbackDelay = Math.min(fallbackDelay * 2, 60000)
-        }
-        if (active && fallbackEnabled) scheduleFallback()
-      }, fallbackDelay)
-    }
-    const enterFallback = () => {
-      if (!active || streamHealthy) return
-      fallbackEnabled = true
-      fallbackDelay = 15000
-      scheduleFallback()
-    }
-    const resetStaleWatch = () => {
-      if (!active) return
-      if (staleTimer) clearTimeout(staleTimer)
-      staleTimer = setTimeout(() => {
-        streamHealthy = false
-        enterFallback()
-      }, 45000)
-    }
-    const handleVisibilityChange = () => {
-      if (document.visibilityState !== 'visible') return
-      void refreshTasks()
-      if (!streamHealthy) enterFallback()
-    }
-    const handleOnline = () => {
-      void refreshTasks()
-      if (!streamHealthy) enterFallback()
-    }
+    let release: (() => void) | undefined
     const connect = async () => {
-      const enabled = Boolean(accountId) || await isLocalRuntimeEnvironment()
-      if (!active || !enabled) return
-      await refreshTasks()
-      if (!active) return
-      unsubscribe = subscribeGenerationTaskEvents({
-        onOpen: () => {
-          if (!active) return
-          streamHealthy = true
-          fallbackEnabled = false
-          clearFallbackTimer()
-          resetStaleWatch()
-          void refreshTasks()
-        },
-        onActivity: () => {
-          if (!active) return
-          streamHealthy = true
-          resetStaleWatch()
-        },
+      const [localMode, config] = await Promise.all([isLocalRuntimeEnvironment(), getPublicRuntimeConfig().catch(() => null)])
+      const enabled = Boolean(accountId) || localMode || Boolean(getGenerationGuestToken() && config?.guestGeneration?.enabled)
+      if (!active || !enabled || !pageVisible) return
+      const principal: GenerationTaskPrincipal = hasAuthenticatedSession || localMode ? 'user' : 'guest'
+      release = retainGenerationTaskSync({
+        principal,
         onTask: task => {
-          if (!active) return
-          streamHealthy = true
-          useBackgroundGenerationStore.getState().upsert(task)
-          resetStaleWatch()
+          if (active) {
+            taskPrincipalsRef.current.set(task.id, principal)
+            useBackgroundGenerationStore.getState().upsert(task)
+          }
         },
-        onError: () => {
-          if (!active) return
-          streamHealthy = false
-          enterFallback()
+        onError: error => {
+          if (active) useBackgroundGenerationStore.setState({error: error instanceof Error ? error.message : '获取任务失败'})
         },
-        onClose: () => {
-          if (!active) return
-          streamHealthy = false
-          enterFallback()
+        onSessionInvalid: () => {
+          if (active) useBackgroundGenerationStore.setState({tasks: [], error: '登录状态已失效，请重新登录'})
         },
       })
-      resetStaleWatch()
     }
     void connect()
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityChange)
-      window.addEventListener('online', handleOnline)
-    }
     return () => {
       active = false
-      unsubscribe?.()
-      clearFallbackTimer()
-      clearInterval(reconcileTimer)
-      if (staleTimer) clearTimeout(staleTimer)
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange)
-        window.removeEventListener('online', handleOnline)
-      }
+      release?.()
     }
-  }, [accountId, refreshTasks])
+  }, [accountId, hasAuthenticatedSession, pageVisible])
 
   useEffect(() => {
     const newlyReady = generationTasks.filter(task => task.status === 'completed' && !task.read_at
@@ -403,15 +337,26 @@ export function usePageModel(logoSource: string): IndexPageViewModel {
   }, [latestSourceResumeSummary])
 
   const handleCardPress = useCallback((card: HomeCardItem) => {
-    if (resolvedCreateMode || card.generationStatus === 'generating') {
-      return Promise.resolve()
+    if (resolvedCreateMode) return Promise.resolve()
+    const task = generationTasks.find(item => item.id === card.generationTaskId)
+    const taskPrincipal = (card.generationTaskId && taskPrincipalsRef.current.get(card.generationTaskId))
+      || (hasAuthenticatedSession || !getGenerationGuestToken() ? 'user' : 'guest')
+    const taskReady = Boolean(task && (task.progress?.matching === 'done' || task.resume_ready))
+    if (card.generationStatus === 'generating' && !taskReady) return Promise.resolve()
+    if (card.generationTaskId && taskReady) {
+      const historyId = task?.history_id
+      suppressNextNavigationTransition()
+      return route.navigate(appendRouteParams(routePaths.result, {
+        ...(historyId && !historyId.startsWith('GUEST-') && !historyId.startsWith('JOB-') ? {id: historyId} : {}),
+        fromCard: 1, jobId: card.generationTaskId, taskPrincipal,
+      }))
     }
 
     if (card.generationStatus === 'failed' && card.generationTaskId) {
       const taskId = card.generationTaskId
       const runRetry = () => {
         track('click_home_retry_generation', {task_id: taskId})
-        void generationTasksApi.action(taskId, 'retry')
+        void generationTasksApi.action(taskId, 'retry', taskPrincipal)
           .then(task => useBackgroundGenerationStore.getState().upsert(task))
           .catch(error => feedback.error(error instanceof Error ? error.message : '重试失败'))
       }
@@ -428,7 +373,7 @@ export function usePageModel(logoSource: string): IndexPageViewModel {
           feedback.modal({title: '删除失败的任务？', content: '删除后无法恢复，需要重新发起生成。', confirmText: '删除', tone: 'danger',
             onConfirm: () => {
               track('click_home_delete_task', {task_id: taskId})
-              void generationTasksApi.action(taskId, 'cancel')
+              void generationTasksApi.action(taskId, 'cancel', taskPrincipal)
                 .then(task => useBackgroundGenerationStore.getState().upsert(task))
                 .catch(error => feedback.error(error instanceof Error ? error.message : '删除失败'))
             }})
@@ -449,9 +394,9 @@ export function usePageModel(logoSource: string): IndexPageViewModel {
     return route.navigate(appendRouteParams(routePaths.result, {
       id: targetHistoryId,
       fromCard: 1,
-      ...(card.generationTaskId ? {jobId: card.generationTaskId} : {}),
+      ...(card.generationTaskId ? {jobId: card.generationTaskId, taskPrincipal} : {}),
     }))
-  }, [historySummaries, resolvedCreateMode, route])
+  }, [historySummaries, generationTasks, hasAuthenticatedSession, resolvedCreateMode, route])
 
   const handleCardChange = useCallback((_: HomeCardItem, index: number) => {
     setActiveCardIndex(previousIndex =>

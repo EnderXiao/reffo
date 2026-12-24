@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 
 interface RequestTraceContext {
   traceId: string
+  remoteAddress?: string
 }
 
 /**
@@ -13,4 +14,9 @@ export const requestTraceStorage = new AsyncLocalStorage<RequestTraceContext>()
 
 export function getTraceId(): string | undefined {
   return requestTraceStorage.getStore()?.traceId
+}
+
+/** Trusted socket peer only; X-Forwarded-For is deliberately never consulted here. */
+export function getTrustedRemoteAddress(): string | undefined {
+  return requestTraceStorage.getStore()?.remoteAddress
 }

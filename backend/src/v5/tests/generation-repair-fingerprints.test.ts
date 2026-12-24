@@ -1,14 +1,15 @@
 import {expect, test} from 'bun:test'
 import {resumeStageFingerprint} from '@/v5/stage-fingerprints'
 import {V5_PROMPT_VERSIONS} from '@/v5/prompts'
+import manifest from '@/v5/prompts/manifest.json'
 import {currentGenerationStageFingerprints, generationJobRetryChanges} from '@/services/generation-job-version'
 import type {GenerationJob} from '@/types/generation-job'
 
 test('writing prompt changes invalidate writing only, matching prompt changes preserve extraction', () => {
-  const writing = {...V5_PROMPT_VERSIONS, P06C: '5.7.0-p06c-repair-test'}
-  expect(resumeStageFingerprint('generation', writing)).not.toBe(resumeStageFingerprint('generation'))
+  const writing = {...manifest.variants, P06C_ENTRY: '5.7.0-p06c-entry-repair-test'}
+  expect(resumeStageFingerprint('generation', V5_PROMPT_VERSIONS, writing)).not.toBe(resumeStageFingerprint('generation'))
   for (const stage of ['extraction', 'matching', 'interview'] as const) {
-    expect(resumeStageFingerprint(stage, writing)).toBe(resumeStageFingerprint(stage))
+    expect(resumeStageFingerprint(stage, V5_PROMPT_VERSIONS, writing)).toBe(resumeStageFingerprint(stage))
   }
   const matching = {...V5_PROMPT_VERSIONS, P03R: '5.1.0-p03r-scope-test'}
   expect(resumeStageFingerprint('matching', matching)).not.toBe(resumeStageFingerprint('matching'))

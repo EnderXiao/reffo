@@ -1,8 +1,10 @@
 import { Elysia } from 'elysia'
 import { env } from '@/config/env'
+import { getGuestGenerationPublicConfig } from '@/services/guest-generation-access'
 import type { ApiResponse } from '@/types'
 
 interface PublicConfig {
+  guestGeneration: ReturnType<typeof getGuestGenerationPublicConfig>
   appEnv: typeof env.APP_ENV
   databaseProvider: typeof env.DATABASE_PROVIDER
   authRequired: boolean
@@ -23,6 +25,7 @@ export const systemRoutes = new Elysia({ prefix: '/api/v1/system' })
         appEnv: env.APP_ENV,
         databaseProvider: env.DATABASE_PROVIDER,
         authRequired: env.APP_ENV !== 'local' || env.AUTH_REQUIRED,
+        guestGeneration: getGuestGenerationPublicConfig(),
         supabase: {
           url: env.SUPABASE_URL,
           publishableKey: env.SUPABASE_PUBLISHABLE_KEY,

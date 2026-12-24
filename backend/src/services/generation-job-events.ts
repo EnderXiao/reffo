@@ -1,7 +1,10 @@
 import {summarizeGenerationJob, type GenerationJob} from '@/types/generation-job'
 
+export const generationJobEventStreamKey=(owner:string)=>owner
+
 export interface GenerationJobUpdatedEvent {
   userId: string
+  principalKind: 'user' | 'guest'
   job: ReturnType<typeof summarizeGenerationJob>
 }
 
@@ -12,6 +15,7 @@ const listeners = new Set<Listener>()
 export function publishGenerationJobUpdate(job: GenerationJob) {
   const event: GenerationJobUpdatedEvent = {
     userId: job.user_id,
+    principalKind: job.principal_kind ?? (job.user_id.startsWith('guest:') ? 'guest' : 'user'),
     job: summarizeGenerationJob(job),
   }
 

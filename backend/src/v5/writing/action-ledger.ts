@@ -84,7 +84,12 @@ export function actionEvidenceScores(base: ReadonlyMap<string, number> | undefin
 export function actionWritingFocus(base: WritingFocus[] | undefined, plan: ResumeActionPlan, resume: ResumeEvidenceBundle): WritingFocus[] | undefined {
   const result = [...(base ?? [])]
   const atoms = new Map(resume.evidenceAtoms.map(atom => [atom.evidenceId, atom]))
-  for (const item of plan.actions.filter(item => item.eligibility === 'executable' && item.evidenceIds.length)) {
+  // Source-preservation actions keep a fact eligible, but they are not evidence
+  // that the job asks for this practice. Only matched aspect actions may create
+  // target-writing focus. Untargeted facts still compete through their bounded
+  // evidence relevance and quality scores.
+  for (const item of plan.actions.filter(item => item.operation === 'express_supported_aspect'
+    && item.eligibility === 'executable' && item.evidenceIds.length)) {
     const evidenceIds = item.evidenceIds.filter(evidenceId => {
       const atom = atoms.get(evidenceId)
       return atom && isWritingFocusPractice(atom)
