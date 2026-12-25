@@ -1,7 +1,7 @@
 import {useEffect, useRef} from 'react'
 import {Image, Text} from '@tarojs/components'
 import classNames from 'classnames'
-import type {CompletionIssue, ResumeCompletionDocument} from '@/shared/resume-completion'
+import {beginProtectedRowEdit, type CompletionIssue, type ResumeCompletionDocument} from '@/shared/resume-completion'
 import type {ResumeActionAnchor} from '@/shared/resume-actions'
 import type {ResumeCompletionEditor} from '../model/useResumeCompletionEditor'
 import {CompletionGap} from './CompletionGap.h5'
@@ -40,6 +40,7 @@ export function ResumeDocument({document, editor, issues, referenceLines, refere
     {document.blocks.map((block, index) => {
       const rowEditing = editor.active?.kind === 'row' && editor.active.id === block.blockId
       const editable = !blocked && block.kind !== 'blank' && block.kind !== 'divider'
+        && beginProtectedRowEdit(document, block.blockId)?.fields?.length !== 0
       const blockIssue = issues.find(issue => issue.blockId === block.blockId)
       const located = referenceAnchor ? block.blockId === referenceAnchor.blockId : Boolean(referenceLines && index >= referenceLines.start && index <= referenceLines.end)
       return <div

@@ -152,6 +152,8 @@ export default defineConfig<'webpack5'>(async (merge, { mode }) => {
               API_BASE_URL: process.env.API_BASE_URL,
               REFFO_VERSION: releaseMetadata.version,
               REFFO_RELEASE_NOTES: releaseMetadata.notes,
+              REFFO_PRIVACY_POLICY_URL: process.env.REFFO_PRIVACY_POLICY_URL,
+              REFFO_TERMS_URL: process.env.REFFO_TERMS_URL,
             }),
           }],
         );

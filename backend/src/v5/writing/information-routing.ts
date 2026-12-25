@@ -1,4 +1,5 @@
 import {createDigest} from '@/harness/run-context'
+import {sourceUncertaintyView} from '@/v5/composition/source-display'
 import type {EvidenceAtom} from '@/v5/types'
 import type {OptimizationAction} from '@/shared/resume-actions'
 import {sourceUncertainties, type SourceUncertainty} from './source-uncertainties'
@@ -34,7 +35,7 @@ export interface RoutedAssertion {
 }
 const unique = <T>(items: T[]) => [...new Set(items)]
 const stable = (prefix: string, value: unknown) => `${prefix}:${createDigest(JSON.stringify(value)).slice(0, 20)}`
-const uncertainty = /待补证|待核实|待确认|尚待核对|未明确|未说明|不明|冲突|未记录/u
+const hasUncertainty = (text: string) => /待补证|待核实|待确认|尚待核对|未明确|未说明|不明|冲突|未记录/u.test(sourceUncertaintyView(text))
 const dimensionPatterns: Array<[PreparationDimension, RegExp, string]> = [
   ['definition', /标准|定义|口径|有效性判定/u, '指标的实际定义与判断标准'],
   ['period', /周期|统计时间|统计区间|起止时间/u, '统计时间与比较区间'],
@@ -66,7 +67,7 @@ function ordinarySource(text: string) {
     .replace(/[；;。]\s*$/u, '').trim()
 }
 function isMetadataClause(text: string) {
-  return uncertainty.test(text) && /标准|定义|口径|周期|统计时间|统计区间|样本|统计对象|统计范围|数据来源|取数|人工|人审|介入/u.test(text)
+  return hasUncertainty(text) && /标准|定义|口径|周期|统计时间|统计区间|样本|统计对象|统计范围|数据来源|取数|人工|人审|介入/u.test(text)
     && !/未(?:真实)?(?:正式)?(?:开发)?上线|尚未上线|未实施|未落地|未验证|未经验证|冲突|不一致/u.test(text)
 }
 function dimensions(text: string): PreparationDimension[] {
@@ -111,10 +112,10 @@ export function routeSourceInformation(input: {atoms: readonly EvidenceAtom[]; s
         reason = '只补影响比较含义的数值、单位或终点；保留明确基线或独立行动，不导出悬空比较。'
       } else if (isMetadataClause(sourceText)) {
         resumeDisposition = 'omit'; resumeText = ''; reason = '指标解释进入面试准备，不占用简历正文。'
-      } else if (wholeConflict || uncertainty.test(sourceText)) {
+      } else if (wholeConflict || hasUncertainty(sourceText)) {
         // An explicitly separate action can survive a disputed outcome in the
         // same atom. A mixed or numerical disputed fragment is never released.
-        const safeAction = !uncertainty.test(sourceText) && !/[%％]|成果|有效率|收益|增长|提升|降低|节省/u.test(sourceText)
+        const safeAction = !hasUncertainty(sourceText) && !/[%％]|成果|有效率|收益|增长|提升|降低|节省/u.test(sourceText)
           && /参与|负责|设计|形成|输出|交付|梳理|调研|访谈|开发|搭建/u.test(sourceText)
         if (safeAction) {resumeDisposition = 'safe_projection'; reason = '保留独立、无争议的实际行动，争议结果另行准备。'}
         else {resumeDisposition = 'omit'; resumeText = ''; reason = '该断言尚未成立或含义不完整，不通过填写口径自动放行。'}

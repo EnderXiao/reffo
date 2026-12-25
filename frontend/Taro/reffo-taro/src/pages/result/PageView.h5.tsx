@@ -680,6 +680,7 @@ export default function PageView({
   const handleBackHome = () => canLeaveEditor() ? backHome() : Promise.resolve()
   const handleEditHistory = async () => { if (canLeaveEditor()) await editHistory() }
   const [stageIndex, setStageIndex] = useState(0)
+  const resumeWasReadyRef = useRef(progress.optimized === 'done')
   const [resumeReference, setResumeReference] = useState<ResumeReference>()
 
   useEffect(() => setResumeReference(undefined), [result?.optimized.optimized_resume])
@@ -714,15 +715,17 @@ export default function PageView({
     () => enteredFromCard ? '100%' : `${progressPercent}%`,
     [enteredFromCard, progressPercent],
   )
+  const isResumeReady = progress.optimized === 'done'
+  const isComplete = isResumeReady
+  const isBackgroundComplete = enteredFromCard || progress.interview === 'done'
   const stageAvailability: Record<ResultStageKey, boolean> = {
-    analysis: progress.analysis === 'done',
-    resume: progress.optimized === 'done',
+    analysis: progress.matching === 'done',
+    resume: isResumeReady,
     interview: progress.interview === 'done',
   }
   const readyStages = RESULT_STAGES.filter(stage => stageAvailability[stage.key])
   const blockedStages = RESULT_STAGES.filter(stage => !stageAvailability[stage.key])
   const activeReadyIndex = Math.max(0, readyStages.findIndex(stage => stage.key === activeStage.key))
-  const isComplete = progress.interview === 'done'
   const hasRenderableResult = Boolean(result)
   const resultStyle = useMemo(() => ({
     '--reffo-result-progress': backgroundProgress,
@@ -819,19 +822,24 @@ export default function PageView({
   }, [])
 
   useEffect(() => {
+    const resumeBecameReady = !resumeWasReadyRef.current && isResumeReady
+    resumeWasReadyRef.current = isResumeReady
+    if (resumeBecameReady && stageIndex === 0 && !editorActiveRef.current) {
+      setStageIndex(1)
+      return
+    }
     if (stageAvailability[RESULT_STAGES[stageIndex].key]) {
       return
     }
 
-    for (let index = RESULT_STAGES.length - 1; index >= 0; index -= 1) {
-      if (stageAvailability[RESULT_STAGES[index].key]) {
-        setStageIndex(index)
-        return
-      }
+    // 只自动回退到分析或简历，不自动跳到最后的面试建议；面试建议只由用户主动切换。
+    if (stageAvailability.resume) {
+      setStageIndex(1)
+      return
     }
 
     setStageIndex(0)
-  }, [progress.analysis, progress.optimized, progress.interview, stageIndex])
+  }, [progress.matching, progress.optimized, progress.interview, stageIndex, isResumeReady])
 
   const showBlockedBubble = useCallback((
     stageKey: ResultStageKey,
@@ -1207,7 +1215,7 @@ export default function PageView({
     <View
       ref={rootRef as any}
       className={classNames('reffo-result', {
-        'reffo-result--progress-complete': isComplete,
+        'reffo-result--progress-complete': isBackgroundComplete,
         'reffo-result--from-card': enteredFromCard,
         'reffo-result--from-generation': !enteredFromCard,
         'reffo-result--from-landing': enteredFromLanding,
@@ -1222,10 +1230,10 @@ export default function PageView({
         [`reffo-result--blocked-to-${blockedPreview?.direction}`]: Boolean(blockedPreview),
       })}
       style={resultStyle}
-      onTouchStart={handleStageTouchStart}
-      onTouchMove={handleStageTouchMove}
-      onTouchEnd={handleStageTouchEnd}
-      onTouchCancel={handleStageTouchCancel}
+      onTouchStart={event => handleStageTouchStart(event as unknown as TouchEvent)}
+      onTouchMove={event => handleStageTouchMove(event as unknown as TouchEvent)}
+      onTouchEnd={event => handleStageTouchEnd(event as unknown as TouchEvent)}
+      onTouchCancel={() => handleStageTouchCancel()}
     >
       <View
         ref={returnSurfaceRef as any}
@@ -1285,22 +1293,22 @@ export default function PageView({
         <View className='reffo-result__chrome'>
           <View
             className={classNames('reffo-result__action', {
-              'reffo-result__action--edit': isComplete && canEditHistory && !needsCompletion,
+              'reffo-result__action--edit': isResumeReady && canEditHistory && !needsCompletion,
               'reffo-result__action--disabled': isCompleting,
             })}
             aria-disabled={isCompleting}
-            onClick={isCompleting ? undefined : isComplete && canEditHistory && !needsCompletion
+            onClick={isCompleting ? undefined : isResumeReady && canEditHistory && !needsCompletion
               ? () => {
                   void handleEditHistory()
                 }
               : handleAction}
           >
-            {!isComplete ? (
-              <Image src={exitIcon} className='reffo-result__action-icon' mode='aspectFit' />
-            ) : canEditHistory && !needsCompletion ? (
+            {isResumeReady && canEditHistory && !needsCompletion ? (
               <Image src={editIcon} className='reffo-result__action-icon' mode='aspectFit' />
-            ) : null}
-            <Text>{isCompleting ? '保存中…' : isComplete && canEditHistory && !needsCompletion ? '编辑简历' : isComplete ? '完成' : '退出生成'}</Text>
+            ) : isResumeReady ? null : (
+              <Image src={exitIcon} className='reffo-result__action-icon' mode='aspectFit' />
+            )}
+            <Text>{isCompleting ? '保存中…' : isResumeReady && canEditHistory && !needsCompletion ? '编辑简历' : isResumeReady ? '完成' : '退出生成'}</Text>
           </View>
         </View>
       )}
@@ -1481,10 +1489,10 @@ export default function PageView({
           <ScrollView
             scrollY
             className='reffo-result__scroll'
-            onTouchStart={handleStageTouchStart}
-            onTouchMove={handleStageTouchMove}
-            onTouchEnd={handleStageTouchEnd}
-            onTouchCancel={handleStageTouchCancel}
+            onTouchStart={event => handleStageTouchStart(event as unknown as TouchEvent)}
+            onTouchMove={event => handleStageTouchMove(event as unknown as TouchEvent)}
+            onTouchEnd={event => handleStageTouchEnd(event as unknown as TouchEvent)}
+            onTouchCancel={() => handleStageTouchCancel()}
           >
             <View className='reffo-result__body'>
               <View className='reffo-result__stage-panel-viewport'>
@@ -1569,6 +1577,8 @@ export default function PageView({
                   </View>
                 )}
               </View>
+
+              {resumeReference && <p className='reffo-result__locate-status' role='status'>已定位：{resumeReference.location}</p>}
 
               {recoveryConflict && <div className='reffo-completion__recovery' role='alert'>
                 <p className='reffo-completion__recovery-text'>这份历史和本地编辑稿都有更新，请选择要继续使用的版本。选择前不会覆盖历史。</p>

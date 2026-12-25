@@ -190,6 +190,24 @@ test('every public judgment reason preserves source ownership and basic proficie
   expect(inspectFitRequirementScope({...original,difference:'参与经验已有，完整建设过程未说明。'},target)).toContain('JOB_FIT_INVENTED_SCOPE_GATE')
 })
 
+test('explicit independent formulation retains the exact job threshold without adding overall ownership', () => {
+  const fixture = createTargetingFixture()
+  const target = {...fixture.targets[0]!, kind: 'requirement' as const, sourceQuote: '能独立制定运营方案、撰写运营文案'}
+  const partial = {...fixture.fit.links[0]!, difference: '当前材料尚未证明独立制定运营方案。'}
+
+  expect(inspectFitRequirementScope(partial, target)).toEqual([])
+  expect(inspectFitRequirementScope(partial, {...target, sourceQuote: '能制定运营方案、撰写运营文案'}))
+    .toContain('JOB_FIT_INVENTED_OWNERSHIP_GATE')
+  const expanded = {...partial, difference: '当前材料尚未证明独立主导整个运营活动。'}
+  expect(inspectFitRequirementScope(expanded, target)).toContain('JOB_FIT_INVENTED_OWNERSHIP_GATE')
+
+  const issue = {issueId: 'ownership', code: 'JOB_FIT_INVENTED_OWNERSHIP_GATE', severity: 'error' as const,
+    outputPath: target.id, claimId: null, evidenceIds: [], requirementIds: [], message: 'scope', expectedConstraint: 'per source scope', replacementText: null}
+  const repair = prepareJobFitScopeRepair(fixture.fit, [target], [issue])!
+  const {sourceBoundaries} = repair.currentOutput as {sourceBoundaries: Array<{excludedCriteria: string[]}>}
+  expect(sourceBoundaries[0]!.excludedCriteria.join('')).toContain('按原文保留独立制定')
+})
+
 test('safe partial source practice becomes a bounded strength without certifying the whole requirement', () => {
  const f=createTargetingFixture(),link=f.fit.links.find(item=>item.targetId===f.job.requirementAtoms[0]!.requirementId)!
  f.fit.narratives=[]
@@ -356,13 +374,13 @@ describe('deterministic duration, canonical judgments and rule-based scoring',()
     expect(checked.value!.narratives).toHaveLength(1)
     expect(checked.value!.narrativeDiagnostics!.recovery).toBe('recovered_from_supported_aspects')
   })
-  test('action-based selection excludes skill-only strengths and always preserves a practice boundary',()=>{
+  test('does not invent writing focus when actions have no matched job target',()=>{
     const f=createMatchFixture(), ledger=buildEditorialActionLedger(f)
     const focuses=actionWritingFocus(undefined,ledger,f.resume)!
-    expect(focuses.length).toBeGreaterThan(0)
-    expect(focuses.every(focus=>focus.limitation.trim().length>0)).toBe(true)
-    expect(focuses.every(focus=>!focus.evidenceIds.includes(f.skill.evidenceId))).toBe(true)
-    expect(focuses.some(focus=>focus.evidenceIds.includes(f.deliverable.evidenceId))).toBe(true)
+    expect(focuses).toEqual([])
+    const preserved = ledger.actions.find(action => action.operation === 'preserve_fact')
+    expect(preserved?.evidenceIds).toContain(f.deliverable.evidenceId)
+    expect(preserved?.evidenceIds).not.toContain(f.skill.evidenceId)
   })
   test('retains more than legacy prose quotas through the canonical cache JSON roundtrip',()=>{
     const fixture=createTargetingFixture()

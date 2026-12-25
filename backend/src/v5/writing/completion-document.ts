@@ -73,7 +73,7 @@ export function buildCompletionDocument(input: {
             element: presentation.element, template: part.template, prefix: presentation.prefix, suffix: presentation.suffix,
             label: presentation.label, instruction: presentation.instruction, benefit: presentation.benefit,
             ...(part.hint ? {hint: part.hint} : {}),
-            candidates: [], fill: {state: 'empty'}} satisfies ResumeRequiredDetailGap]
+            fill: {state: 'empty'}} satisfies ResumeRequiredDetailGap]
         })
         return [{kind: 'dependent_claim', claimId, sourceEvidenceIds: segment.sourceEvidenceIds,
           sourceSpans: segment.sourceSpans, readiness: segment.readiness, qualifiers: segment.qualifiers,
@@ -84,9 +84,6 @@ export function buildCompletionDocument(input: {
       return [{kind: 'optional_gap_clause', gapId: `${blockId}:gap:${index}`, ...(segment.detailId ? {detailId: segment.detailId} : {}), element: presentation.element,
         template: segment.template, prefix: presentation.prefix, suffix: presentation.suffix, label: presentation.label,
         instruction: presentation.instruction, benefit: presentation.benefit, ...(segment.hint ? {hint: segment.hint} : {}),
-        candidates: segment.candidates.flatMap((candidate): ResumeGapSegment['candidates'] => candidate.kind === 'source'
-          ? [{text: candidate.text, kind: 'source_reference' as const}]
-          : (candidate.kind === 'implementation_stages' ? ['方案设计', '开发中', '已上线'] : ['需求文档', '页面原型', '交互流程']).map(text => ({text, kind: 'category_example' as const}))),
         fill: {state: 'empty'}, retainedFacts: []}]
     })
     for (const [index, segment] of paragraph.segments.entries()) {
@@ -97,7 +94,7 @@ export function buildCompletionDocument(input: {
       const anchor = block.segments.flatMap(node => node.kind === 'text'
         ? node.markdown.split(/[，。；;！!？?]/u).filter(text => text.includes(object) && numbers.every(number => text.includes(number)))
           .map(exactText => ({textSegmentId: node.segmentId, exactText})) : [])[0]
-      if (!anchor) throw new SupportedWritingError([writingIssue('WRITER_GAP_CANDIDATE_INVALID', rendered.outputPath ?? 'entries', [],
+      if (!anchor) throw new SupportedWritingError([writingIssue('WRITER_METRIC_GAP_INVALID', rendered.outputPath ?? 'entries', [],
         '指标空位的已知对象、数字和关系须同时保留在一个完整事实分句中，供省略时精确核对。')])
       gap.retainedFacts = [anchor]
     }
@@ -109,9 +106,25 @@ export function buildCompletionDocument(input: {
   }
   const document = createCompletionDocument({documentId, blocks, schemaVersion: input.schemaVersion})
   const validation = validateCompletionDocument(document)
-  if (!validation.ok || validateOmissionSafety(document).length
-    || serializeWithoutAllGapClauses(document) !== input.artifactMarkdown) throw new SupportedWritingError([
-    writingIssue('WRITER_PROJECTION_MISMATCH', 'entries', [], '编辑文档的结构或事实投影与最终 Artifact 不一致。'),
-  ])
+  const omissionIssues = validateOmissionSafety(document)
+  const projectionMatches = serializeWithoutAllGapClauses(document) === input.artifactMarkdown
+  if (!validation.ok || omissionIssues.length || !projectionMatches) {
+    const documentFailureDetails = validation.ok ? [] : [...new Set(validation.issues.map(issue => {
+      const blockIndex = blocks.findIndex(block => block.blockId === issue.blockId)
+      const block = blocks[blockIndex]
+      const shape = block?.segments.map((segment, index) =>
+        `${index}.${segment.kind}(${Object.keys(segment).sort().join('.')})`).join('|') ?? 'no_block'
+      return `${issue.code}@b${blockIndex}:${block?.kind ?? 'unknown'}:${shape}`
+    }))]
+    const causes = [
+      ...(!validation.ok ? [`document_invalid:${documentFailureDetails.join(',')}`] : []),
+      ...(omissionIssues.length ? [`omission_unsafe:${[...new Set(omissionIssues.map(issue => issue.code))].join(',')}`] : []),
+      ...(!projectionMatches ? ['fact_projection_mismatch'] : []),
+    ]
+    throw new SupportedWritingError([{
+      ...writingIssue('WRITER_PROJECTION_MISMATCH', 'entries', [], '编辑文档的结构或事实投影与最终 Artifact 不一致。'),
+      subcode: causes.join('+'),
+    }])
+  }
   return document
 }

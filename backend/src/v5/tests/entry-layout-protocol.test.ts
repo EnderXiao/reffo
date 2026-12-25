@@ -39,7 +39,7 @@ function fixture(withGap = true) {
     wire.entries[0]!.detailAssessments = [detail]
     wire.entries[0]!.paragraphs[1]!.segments = [
       {kind: 'fact', text: source.verbatimText.slice(0, -1), evidenceIds: [source.evidenceId]},
-      {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind, candidates: []},
+      {kind: 'optional_gap_clause', detailId: detail.detailId, template: detail.detailKind},
       {kind: 'fact', text: '。', evidenceIds: [source.evidenceId]},
     ]
   }
@@ -84,6 +84,32 @@ test('fixed list slots are counted once even after dynamic paragraphs append to 
     expect(error).toBeInstanceOf(SupportedWritingError)
     const issue = (error as SupportedWritingError).issues.find(issue => issue.code === 'WRITER_ENTRY_LAYOUT_EXCEEDED')!
     expect(JSON.parse(issue.expectedConstraint).totalListItemCount).toBe(5)
+  }
+})
+
+test('fixed formatting can be discarded without changing evidence or mutating the plan', () => {
+  const f = fixture()
+  const fixed = f.plan.base.fixedBlocks![0]!
+  const clean = f.compile(f.compact)
+  fixed.text = fixed.text.replace(/[。.]?$/u, '。') + '（投递前请核实表述）'
+  const result = f.compile(f.compact)
+  const skill = result.artifact.claims.find(claim => claim.outputPath.startsWith('skills['))!
+  expect(skill.evidenceIds).toEqual(fixed.evidenceIds)
+  expect(result.artifact.markdown).toBe(clean.artifact.markdown)
+  expect(result.fixedEditorialRecoveries).toEqual([{ruleIds: ['EDITORIAL_INSTRUCTION']}])
+  expect(fixed.text).toContain('投递前')
+  expect(result.writingOrigins.get(skill.claimId)).toEqual({kind: 'fixed', slotId: fixed.slotId})
+})
+
+test('fixed qualification failure belongs to the fixed slot even when its evidence is shared', () => {
+  const f = fixture()
+  const fixed = f.plan.base.fixedBlocks![0]!
+  fixed.text += '（业绩待本人确认）。'
+  try {f.compile(f.compact); throw new Error('expected a fixed qualification failure')}
+  catch (error) {
+    expect(error).toBeInstanceOf(SupportedWritingError)
+    const issue = (error as SupportedWritingError).issues.find(issue => issue.code === 'WRITER_EDITORIAL_LEAK')
+    expect(issue).toMatchObject({writingOrigin: {kind: 'fixed', slotId: fixed.slotId}, writingValidationStage: 'compiler'})
   }
 })
 

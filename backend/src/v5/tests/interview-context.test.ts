@@ -6,6 +6,31 @@ import { validateInterviewPreparation } from '@/v5/validators'
 import type { EvidenceAtom, InterviewPreparation } from '@/v5/types'
 
 describe('P10 evidence context', () => {
+  test('provides questions and follow-ups without fabricated stories for materials without interview practice evidence', () => {
+    const result = createV5ResultFixture()
+    const full = buildInterviewContext(result)
+    expect(full.hasStoryEvidence).toBe(true)
+    result.resumeEvidenceBundle.evidenceAtoms = result.resumeEvidenceBundle.evidenceAtoms.filter(atom => atom.claimType === 'skill')
+    const sparse = buildInterviewContext(result)
+    expect(sparse.hasStoryEvidence).toBe(false)
+    const value = {schemaVersion: '5.0.0', storyRecommendations: [],
+      questions: (['core_task', 'project_deep_dive', 'gap_or_transfer', 'context_scenario'] as const).map(category => ({
+        category, question: '能否举出真实例子？', relatedRequirementIds: [], relatedEvidenceIds: [], preparationFocus: '准备本人真实实践', assumptionContextIds: [],
+      })),
+      followUpQuestions: Array.from({length: 3}, () => ({
+        question: '如何评价该岗位的交付？', purpose: '了解验收标准', relatedRequirementIds: [], assumptionContextIds: [],
+      })),
+    }
+    for (const component of ['P10', 'P10R'] as const) {
+      const envelopeFor = (context: typeof sparse) => component === 'P10'
+        ? {payload: context} : {payload: {originalEnvelope: {payload: context}, currentOutput: sparse}}
+      expect(compileV5Prompt({component, envelope: envelopeFor(sparse)}).schema.safeParse(value).success).toBe(true)
+      expect(compileV5Prompt({component, envelope: envelopeFor(full)}).schema.safeParse(value).success).toBe(false)
+    }
+    const checked = validateInterviewPreparation({preparation: value as InterviewPreparation, artifact: result.artifact,
+      resume: result.resumeEvidenceBundle, job: result.jobRequirementBundle, match: result.matchAnalysis})
+    expect(checked.passed).toBe(true)
+  })
   test('explicit story options partition references by their real source scope',()=>{
     const result=createV5ResultFixture(), context=buildInterviewContext(result)
     const atoms=context.resumeEvidenceBundle.evidenceAtoms
@@ -16,7 +41,7 @@ describe('P10 evidence context', () => {
     }
     expect(context.resumeEvidenceBundle.storyScopeOptions.flatMap(group=>group.evidenceIds).sort()).toEqual(atoms.map(atom=>atom.evidenceId).sort())
   })
-  test('keeps every usable gap and delivered-claim reference with complete original evidence and boundaries', () => {
+  test('excludes source-only gap evidence from interview facts while preserving the gap as unproven', () => {
     const result = createV5ResultFixture()
     const source = result.resumeEvidenceBundle.evidenceAtoms.find(atom => atom.claimType === 'deliverable')!
     const gapFact: EvidenceAtom = { ...source, evidenceId: 'gap-only', verbatimText: '参与调研；提升比例待确认。',
@@ -26,21 +51,63 @@ describe('P10 evidence context', () => {
     result.matchAnalysis.gaps.push({ gapId: 'gap-local', requirementIds: [], evidenceType: 'implicit_evidence', priority: 'high',
       evidenceIds: [gapFact.evidenceId], impact: '目前只能证明参与调研。', safeHandling: '保留参与和指标待确认边界。' })
     const context = buildInterviewContext(result)
-    const atom = context.resumeEvidenceBundle.evidenceAtoms.find(item => item.evidenceId === gapFact.evidenceId)!
-    expect(atom.verbatimText).toBe(gapFact.verbatimText)
-    expect(atom.qualifiers).toEqual(gapFact.qualifiers)
-    expect(atom.numericAtoms).toEqual(gapFact.numericAtoms)
-    expect(atom.riskFlags).toEqual(gapFact.riskFlags)
-    expect(context.matchAnalysis.gaps.at(-1)).toEqual(result.matchAnalysis.gaps.at(-1))
+    expect(context.resumeEvidenceBundle.evidenceAtoms.some(item => item.evidenceId === gapFact.evidenceId)).toBe(false)
+    expect(context.matchAnalysis.gaps.at(-1)?.evidenceIds).toEqual([])
     const ids = new Set(context.resumeEvidenceBundle.evidenceAtoms.map(item => item.evidenceId))
     expect(context.artifact.claims.flatMap(item => item.evidenceIds).every(id => ids.has(id))).toBe(true)
     expect(context.matchAnalysis.gaps.flatMap(item => item.evidenceIds).every(id => ids.has(id))).toBe(true)
     expect(context.artifact).not.toHaveProperty('markdown')
     expect(context.resumeEvidenceBundle).not.toHaveProperty('qualityAssessment')
     expect(context.resumeEvidenceBundle).not.toHaveProperty('identity')
-    expect(atom).not.toHaveProperty('normalizedClaim')
-    expect(atom).not.toHaveProperty('sourceDocumentHash')
+    expect(context.resumeEvidenceBundle.evidenceAtoms.every(atom => !('normalizedClaim' in atom))).toBe(true)
+    expect(context.resumeEvidenceBundle.evidenceAtoms.every(atom => !('sourceDocumentHash' in atom))).toBe(true)
     expect(result.artifact).toHaveProperty('markdown')
+  })
+
+  test('rejects interview questions and stories that cite source evidence omitted from the delivered resume', () => {
+    const result = createV5ResultFixture()
+    const template = result.resumeEvidenceBundle.evidenceAtoms.find(atom => atom.claimType === 'deliverable')!
+    const omitted: EvidenceAtom = {...template, evidenceId: 'source-only-interview-fact',
+      verbatimText: '設計店長AI輔導系統並形成推課方案。', claimType: 'action'}
+    result.resumeEvidenceBundle.evidenceAtoms.push(omitted)
+    const context = buildInterviewContext(result)
+    expect(context.resumeEvidenceBundle.evidenceAtoms.some(atom => atom.evidenceId === omitted.evidenceId)).toBe(false)
+    expect(context.artifact.claims.flatMap(claim => claim.evidenceIds)).not.toContain(omitted.evidenceId)
+    const preparation: InterviewPreparation = {schemaVersion: '5.0.0', questions: [{
+      category: 'project_deep_dive', question: '你在店长AI辅导系统中做了什么？', relatedRequirementIds: [],
+      relatedEvidenceIds: [omitted.evidenceId], preparationFocus: '准备真实项目边界。', assumptionContextIds: [],
+    }], storyRecommendations: [{title: '店长AI辅导系统', scopeId: omitted.sourceScopeId,
+      evidenceIds: [omitted.evidenceId], background: omitted.verbatimText, knownResult: null,
+      preparationGap: '核对本人职责。'}], followUpQuestions: []}
+    const issues = validateInterviewPreparation({preparation, artifact: result.artifact, resume: result.resumeEvidenceBundle,
+      job: result.jobRequirementBundle, match: result.matchAnalysis}).issues
+    expect(issues.filter(issue => issue.code === 'INTERVIEW_UNDELIVERED_EVIDENCE')).toHaveLength(2)
+  })
+
+  test('does not leak omitted project names through match narratives or partially supported topics', () => {
+    const result = createV5ResultFixture()
+    const delivered = result.resumeEvidenceBundle.evidenceAtoms.find(atom => atom.claimType === 'deliverable')!
+    const omitted: EvidenceAtom = {...delivered, evidenceId: 'omitted-project-fact',
+      verbatimText: '参与店长AI辅导系统策略推荐。', claimType: 'action'}
+    result.resumeEvidenceBundle.evidenceAtoms.push(omitted)
+    result.matchAnalysis.requirementMatches[0]!.rationale = '店长AI辅导系统经历可对应岗位要求。'
+    result.matchAnalysis.strengths.push({strengthId: 'omitted-project-strength', requirementIds: [],
+      evidenceIds: [delivered.evidenceId, omitted.evidenceId], statement: '店长AI辅导系统策略推荐实践。'})
+    result.matchAnalysis.gaps.push({gapId: 'omitted-project-gap', requirementIds: [], evidenceType: 'implicit_evidence',
+      priority: 'high', evidenceIds: [omitted.evidenceId], impact: '店长AI辅导系统尚未出现在简历。',
+      safeHandling: '建议补充店长AI辅导系统项目。'})
+    result.preparationTopics = [{topicId: 'omitted-project-topic', scopeId: omitted.sourceScopeId,
+      subject: '店长AI辅导系统策略推荐', dimensions: ['definition'], sourceEvidenceIds: [delivered.evidenceId, omitted.evidenceId],
+      sourceSpans: [], requirementIds: [], actionIds: [], sourceAssertionStatus: 'recorded',
+      sourceStatement: '店长AI辅导系统中策略推荐的范围', prompt: '介绍店长AI辅导系统。',
+      preparationFocus: '准备店长AI辅导系统事实。'}]
+
+    const context = buildInterviewContext(result)
+    expect(JSON.stringify(context)).not.toContain('店长AI辅导系统')
+    expect(context.preparationTopics).toEqual([])
+    expect(context.matchAnalysis.strengths).toHaveLength(2)
+    expect(JSON.stringify(context.matchAnalysis.strengths)).not.toContain('店长AI辅导系统')
+    expect(context.matchAnalysis.gaps.at(-1)?.evidenceIds).toEqual([])
   })
 
   test('retains a genuine same-scope story result and its continuation instead of slicing source strings', () => {
@@ -50,6 +117,9 @@ describe('P10 evidence context', () => {
       qualifiers: ['试运行', '效果尚待复核'], sourceContinuation: { previousEvidenceId: 'story-context', separator: ' ', binding: 'server-proof' } }
     const preceding: EvidenceAtom = { ...original, evidenceId: 'story-context', claimType: 'other', verbatimText: '适用范围仅限试点团队。' }
     result.resumeEvidenceBundle.evidenceAtoms.push(detail, preceding)
+    const claim = result.artifact.claims.find(item => !item.outputPath.startsWith('identity'))!
+    result.artifact.claims.push({...claim, claimId: 'delivered-story-result', evidenceIds: [detail.evidenceId],
+      outputPath: 'project.fixture.bullets[1]', outputText: detail.verbatimText})
     const context = buildInterviewContext(result)
     expect(context.resumeEvidenceBundle.evidenceAtoms.find(atom => atom.evidenceId === detail.evidenceId)?.verbatimText).toBe(detail.verbatimText)
     expect(context.resumeEvidenceBundle.evidenceAtoms.find(atom => atom.evidenceId === detail.evidenceId)?.previousEvidenceId).toBe(preceding.evidenceId)
@@ -105,7 +175,8 @@ describe('P10 evidence context', () => {
     expect(context.jobRequirementBundle.requirementAtoms.map(atom => atom.requirementId))
       .toEqual(result.jobRequirementBundle.requirementAtoms.map(atom => atom.requirementId))
     expect(context.jobRequirementBundle.sourcedContext).toEqual(result.jobRequirementBundle.sourcedContext)
-    expect(context.matchAnalysis.contextUsed).toEqual(result.matchAnalysis.contextUsed)
+    expect(context.matchAnalysis.contextUsed).toEqual([{contextId: 'context-source',
+      effect: '仅用于理解目标岗位背景，不代表候选人经历。'}])
     expect(compileV5Prompt({ component: 'P10', envelope: { payload: context } }).estimatedInputTokens).toBeLessThan(8_000)
     expect(compileV5Prompt({ component: 'P10R', envelope: { payload: { originalEnvelope: { payload: context }, currentOutput: {}, validationIssues: [] } } }).estimatedInputTokens)
       .toBeLessThan(8_000)
@@ -125,7 +196,7 @@ describe('P10 evidence context', () => {
     const context = buildInterviewContext(result)
     expect(context.resumeEvidenceBundle.evidenceAtoms.some(atom => unsafe.some(item => item.evidenceId === atom.evidenceId))).toBe(false)
     expect(context.matchAnalysis.gaps.at(-1)?.evidenceIds).toEqual([])
-    expect(context.matchAnalysis.gaps.at(-1)?.impact).toBe('缺少安全可引用依据')
+    expect(context.matchAnalysis.gaps.at(-1)?.impact).toBe('当前正文对该岗位要求的呈现有限。')
   })
 
   test('continues validating against complete evidence and blocks invented story results', () => {

@@ -9,6 +9,7 @@ import {SupportedWritingError} from '@/v5/writing/compiler'
 import {writingIssue} from '@/v5/writing/facts'
 import {recoverSkillParagraphs} from '@/v5/writing/skill-recovery'
 import {sanitizeWritingRecoveryDiagnostics} from '@/v5/writing/recovery-diagnostics'
+import {collectGaps} from '@/shared/resume-completion'
 
 function fixture() {
   const result = createV5ResultFixture(), targeting = createTargetingFixture()
@@ -32,7 +33,7 @@ function fixture() {
   return {input, plan, business, output, skill, source}
 }
 
-test('practice-only skill recovery passes the real whole-document gates after bounded corrections', async () => {
+test('a practice-only skill slot is omitted with an advisory after whole-document validation', async () => {
   const f = fixture()
   expect(f.skill.facts.every(fact => fact.claimType !== 'skill')).toBe(true)
   f.plan.entries.push(f.skill)
@@ -43,9 +44,10 @@ test('practice-only skill recovery passes the real whole-document gates after bo
     write: async payload => {calls++; return {...f.output, entries: f.output.entries.filter(entry => payload.requiredEntryIds.includes(entry.entryId))}},
     recoverEntry: safeRecoveredEntry,
     validate: output => compileEntryWriting({output, entryPlan: f.plan, resume: f.input.resume, policy: f.input.policy})})
-  expect(calls).toBe(3)
-  expect(recovered.recoveredEntryIds).toEqual([f.skill.entryId])
-  expect(recovered.result.artifact.markdown).toContain('参与实践：用户访谈、需求文档、原型')
+  expect(calls).toBe(1)
+  expect(recovered.recoveredEntryIds ?? []).toEqual([])
+  expect(recovered.result.writingIssues).toContainEqual(expect.objectContaining({code: 'WRITER_SKILL_CASE_REPEATED', severity: 'warning'}))
+  expect(recovered.result.artifact.markdown).not.toContain('参与实践：用户访谈、需求文档、原型')
   expect(recovered.result.artifact.markdown.match(/参与团队设计门店辅导系统/gu)).toHaveLength(1)
 })
 
@@ -166,7 +168,7 @@ test('an unaffected paragraph keeps its blank, detail decision and action receip
   const written: WrittenEntry = {entryId, detailAssessments: [detail], actionReceipts: [receipt], paragraphs: [
     {unitId: 'kept', role: 'detail', text: f.source.verbatimText, evidenceIds: [id], segments: [
       {kind: 'fact', text: f.source.verbatimText.slice(0, -1), evidenceIds: [id]},
-      {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding', candidates: []},
+      {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding'},
       {kind: 'fact', text: '。', evidenceIds: [id]}]},
     {unitId: 'bad', role: 'detail', text: '错误数字999', evidenceIds: [id]},
   ]}
@@ -193,11 +195,103 @@ test('an unaffected paragraph keeps its blank, detail decision and action receip
   expect(result.result.actionReceipts).toEqual([receipt])
 })
 
+test('an invalid optional gap is removed while its anchored source fact remains', () => {
+  const f = fixture(), entry = f.business
+  const seed = entry.detailSeeds!.find(item => item.detailKind === 'research_finding')!
+  const source = entry.facts.find(item => seed.anchorEvidenceIds.includes(item.evidenceId))!
+  const ending = source.text.slice(-1)
+  const before = /[。！？.!?]/u.test(ending) ? source.text.slice(0, -1) : source.text
+  const punctuation = /[。！？.!?]/u.test(ending) ? ending : '。'
+  const detail = {detailId: seed.detailId, element: seed.element, detailKind: seed.detailKind, subject: seed.subject,
+    anchorEvidenceIds: seed.anchorEvidenceIds, targetTaskIds: [], targetFollowUpIds: [], sourceState: 'missing' as const,
+    answerEvidenceIds: [], expressionState: 'underspecified' as const, decision: 'supplement' as const,
+    reason: '补充一项实际研究发现。', benefit: '帮助理解研究判断。'}
+  const written: WrittenEntry = {...safeRecoveredEntry(entry), detailAssessments: [detail], paragraphs: [{unitId: 'bad-gap',
+    role: 'detail', text: source.text, evidenceIds: [source.evidenceId], segments: [
+      {kind: 'fact', text: before, evidenceIds: [source.evidenceId]},
+      {kind: 'optional_gap_clause', detailId: seed.detailId, template: 'research_finding', hint: '补充一项实际研究发现。'},
+      {kind: 'fact', text: punctuation, evidenceIds: [source.evidenceId]},
+    ]}]}
+  const issue = {...writingIssue('WRITER_GAP_BOUNDARY_INVALID', entry.slot.outputPath, [source.evidenceId], '空位边界无效。'),
+    detailId: seed.detailId, paragraphIndex: 0, segmentIndex: 1}
+  const recovered = safeRecoveredEntry(entry, {written, issues: [issue]})
+  expect(recovered.paragraphs[0].text).toBe(source.text)
+  expect(recovered.paragraphs[0].segments?.some(segment => segment.kind === 'optional_gap_clause')).toBe(false)
+  expect(recovered.detailAssessments).toContainEqual(expect.objectContaining({detailId: seed.detailId,
+    decision: 'omit', sourceState: 'context_incomplete'}))
+})
+
+test('a failed fact is restored from source without removing a blank anchored to the same source fact', () => {
+  const f = fixture(), entry = f.business, source = entry.facts[0]
+  const ending = source.text.slice(-1)
+  const before = /[。！？.!?]/u.test(ending) ? source.text.slice(0, -1) : source.text
+  const punctuation = /[。！？.!?]/u.test(ending) ? ending : '。'
+  const detail = {detailId: 'detail:unaffected-gap', element: 'result' as const, detailKind: 'research_finding' as const,
+    subject: '用户访谈', anchorEvidenceIds: [source.evidenceId], targetTaskIds: [], targetFollowUpIds: [],
+    sourceState: 'missing' as const, answerEvidenceIds: [], expressionState: 'underspecified' as const,
+    decision: 'supplement' as const, reason: '补充一项发现。', benefit: '帮助理解研究判断。'}
+  const written: WrittenEntry = {...safeRecoveredEntry(entry), detailAssessments: [detail], paragraphs: [
+    {unitId: 'kept-gap', role: 'detail', text: source.text, evidenceIds: [source.evidenceId], segments: [
+      {kind: 'fact', text: before, evidenceIds: [source.evidenceId]},
+      {kind: 'optional_gap_clause', detailId: detail.detailId, template: 'research_finding', hint: '补充一项实际研究发现。'},
+      {kind: 'fact', text: punctuation, evidenceIds: [source.evidenceId]},
+    ]},
+    {unitId: 'bad-fact', role: 'detail', text: `${source.text}999`, evidenceIds: [source.evidenceId],
+      segments: [{kind: 'fact', text: `${source.text}999`, evidenceIds: [source.evidenceId]}]},
+  ]}
+  const issue = {...writingIssue('WRITER_NUMBER_CHANGED', entry.slot.outputPath, [source.evidenceId], '正文数字无来源。'), paragraphIndex: 1}
+  const recovered = safeRecoveredEntry(entry, {written, issues: [issue], sourceParagraphIndices: [1]})
+  expect(recovered.paragraphs[0]).toEqual(written.paragraphs[0])
+  expect(recovered.paragraphs[1].text).toBe(source.text)
+})
+
+test('an invalid optional match-expansion gap is removed without another model call or loss of its source fact', async () => {
+  const f = fixture(), entry = f.business, task = f.plan.base.targeting!.profile.tasks[0]
+  entry.taskIds = [task.id]
+  entry.targetTaskFocus = [{id: task.id, text: task.text, priority: task.priority, relation: 'direct',
+    evidenceIds: [entry.facts[0].evidenceId]}]
+  entry.targetInquiryFocus = []
+  const output = {contractVersion: 'entry-writing-v6' as const, entries: f.plan.entries.map(brief => {
+    const written = safeRecoveredEntry(brief)
+    if (brief.entryId !== entry.entryId) return written
+    const fact = brief.facts[0]
+    const ending = fact.text.slice(-1)
+    const anchorText = /[。！？.!?]/u.test(ending) ? fact.text.slice(0, -1) : fact.text
+    const punctuation = /[。！？.!?]/u.test(ending) ? ending : '。'
+    const detailId = 'local:match-expansion'
+    return {...written,
+      detailAssessments: [...(written.detailAssessments ?? []), {detailId, element: 'responsibility' as const,
+        detailKind: 'role_detail' as const, subject: '本人负责范围', anchorEvidenceIds: [fact.evidenceId], targetTaskIds: [task.id],
+        targetFollowUpIds: [], sourceState: 'not_established' as const, answerEvidenceIds: [fact.evidenceId],
+        expressionState: 'underspecified' as const, decision: 'supplement' as const,
+        reason: '确认实际负责环节与岗位任务的关系。', benefit: '说明岗位任务中的个人职责。'}],
+      paragraphs: [{unitId: `${brief.entryId}:match`, role: 'detail' as const, text: fact.text, evidenceIds: [fact.evidenceId], segments: [
+        {kind: 'fact' as const, text: anchorText, evidenceIds: [fact.evidenceId]},
+        {kind: 'optional_gap_clause' as const, detailId, template: 'role_detail' as const,
+          hint: '补充本人负责环节，说明与岗位任务的联系。'},
+        {kind: 'fact' as const, text: punctuation, evidenceIds: [fact.evidenceId]},
+      ]}],
+    }
+  })}
+  let calls = 0
+  const decisions: Array<{reason?: string}> = []
+  const result = await writeValidatedEntries({plan: f.plan,
+    write: async payload => {calls++; return {...output, entries: output.entries.filter(item => payload.requiredEntryIds.includes(item.entryId))}},
+    recoverEntry: safeRecoveredEntry,
+    onDecision: decision => decisions.push(decision),
+    validate: value => compileEntryWriting({output: value, entryPlan: f.plan, resume: f.input.resume, policy: f.input.policy}),
+  })
+  expect(calls).toBe(1)
+  expect(result.result.artifact.markdown).toContain(entry.facts[0].text)
+  expect(collectGaps(result.result.completionDocument)).toHaveLength(0)
+  expect(decisions).toContainEqual(expect.objectContaining({reason: 'optional_match_gap_quarantined', outcome: 'applied'}))
+})
+
 test('reliable compiler paragraph mapping recovers only that source paragraph and preserves other blanks', () => {
   const f = fixture(), id = f.source.evidenceId
   const safe: WrittenEntry['paragraphs'][number] = {unitId: 'safe', role: 'detail', text: f.source.verbatimText, evidenceIds: [id], segments: [
     {kind: 'fact', text: f.source.verbatimText.slice(0, -1), evidenceIds: [id]},
-    {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding', candidates: []},
+    {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding'},
     {kind: 'fact', text: '。', evidenceIds: [id]}]}
   const written = {...f.output.entries[0], entryId: f.business.entryId, paragraphs: [safe,
     {unitId: 'bad', role: 'detail' as const, text: '多出999个用户', evidenceIds: [id]}]}
@@ -216,7 +310,7 @@ test('correcting a number cannot erase an otherwise valid blank in the same para
   const written: WrittenEntry = {entryId, detailAssessments: [detail], paragraphs: [{unitId: 'same-unit', role: 'detail',
     text: '参与访谈999次。', evidenceIds: [id], segments: [
       {kind: 'fact', text: '参与访谈999次', evidenceIds: [id]},
-      {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding', candidates: []},
+      {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'finding'},
       {kind: 'fact', text: '。', evidenceIds: [id]}]}]}
   const output = {...f.output, entries: f.output.entries.map(entry => entry.entryId === entryId ? written : entry)}
   let calls = 0
@@ -290,7 +384,7 @@ test('the server ancillary slot owns non-applicable coverage while body and busi
     expressionState: 'underspecified', decision: 'supplement', reason: '需要补充', benefit: '表达岗位价值'}]})
   Object.assign(ancillary.paragraphs[0], {segments: [
     {kind: 'fact', text: '参与实践：用户访谈', evidenceIds: [skill.facts[0].evidenceId]},
-    {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'invalid-ancillary-gap', candidates: []},
+    {kind: 'optional_gap_clause', template: 'research_finding', detailId: 'invalid-ancillary-gap'},
     {kind: 'fact', text: '。', evidenceIds: [skill.facts[0].evidenceId]}]})
   expect(() => compileEntryWriting({output: badDetail, entryPlan: f.plan, resume: f.input.resume, policy: f.input.policy})).toThrow(SupportedWritingError)
   const badBusiness = structuredClone(output)

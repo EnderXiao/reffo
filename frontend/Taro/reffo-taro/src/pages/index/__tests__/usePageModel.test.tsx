@@ -5,6 +5,8 @@ import {useHistoryStore} from '@/store/historyStore'
 import {useBackgroundGenerationStore} from '@/store/backgroundGenerationStore'
 import {resumeWorkspaceActions} from '@/store/resumeWorkspaceStore'
 import {useSourceResumeStore} from '@/store/sourceResumeStore'
+import {useAuthStore} from '@/store/authStore'
+import {retainGenerationTaskSync} from '@/services/backgroundGeneration'
 import type {GenerationTask} from '@/services/backgroundGeneration'
 import type {ResumeHistory, SourceResumeSummary} from '@/types'
 import {toResumeHistorySummaryFromHistory} from '@/utils/history-summary'
@@ -29,12 +31,16 @@ jest.mock('@/store/resumeWorkspaceStore', () => ({
   },
 }))
 jest.mock('@/store/sourceResumeStore')
+jest.mock('@/store/authStore', () => ({useAuthStore: jest.fn((selector: any) => selector({session: {user: {id: 'owner-1'}}}))}))
 jest.mock('@/services/backgroundGeneration', () => ({
   generationTasksApi: {action: jest.fn()},
   subscribeGenerationTaskEvents: jest.fn(() => jest.fn()),
+  getGenerationGuestToken: jest.fn(() => null),
+  retainGenerationTaskSync: jest.fn(() => jest.fn()),
 }))
 jest.mock('@/services/runtime-config', () => ({
   isLocalRuntimeEnvironment: jest.fn(() => Promise.resolve(false)),
+  getPublicRuntimeConfig: jest.fn(() => Promise.resolve({guestGeneration: {enabled: false}})),
 }))
 jest.mock('@/utils/home-data-bootstrap', () => ({
   bootstrapHomeData: jest.fn(() => Promise.resolve()),
@@ -154,6 +160,7 @@ describe('usePageModel', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    ;(jest.requireMock('@/services/runtime-config').isLocalRuntimeEnvironment as jest.Mock).mockResolvedValue(false)
     jest.useFakeTimers()
     window.history.replaceState(null, '', '/')
     window.sessionStorage.removeItem(RESULT_RETURN_HOME_STORAGE_KEY)
@@ -164,6 +171,8 @@ describe('usePageModel', () => {
     setHistoryState([])
     setSourceResumeState(null)
     setGenerationTaskState([])
+    Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'visible'})
+    ;(useAuthStore as unknown as jest.Mock).mockImplementation((selector: (state: unknown) => unknown) => selector({session: {user: {id: 'owner-1'}}}))
   })
 
   afterEach(() => {
@@ -203,35 +212,38 @@ describe('usePageModel', () => {
     expect((screen.getByTestId('strategy') as any).textContent).toBe('yes')
   })
 
-  test('后台任务每 15 秒主动对账，不依赖 SSE 事件', () => {
-    setGenerationTaskState([{
-      id: 'task-1',
-      status: 'running',
-      stage: 'optimized',
-      background: true,
-      read_at: null,
-      confirmed_at: null,
-      history_id: null,
-      company: '测试公司',
-      position: '前端工程师',
-      location: '北京',
-      score: null,
-      error: null,
-      created_at: '2026-10-21T00:00:00.000Z',
-      updated_at: '2026-10-21T00:00:00.000Z',
-    }])
-    mockRefreshGenerationTasks.mockClear()
+  test('首页使用共享同步器，并在页面隐藏时释放订阅', async () => {
     render(<HookProbe />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(retainGenerationTaskSync).toHaveBeenCalledTimes(1)
+    const unsubscribe = (retainGenerationTaskSync as jest.Mock).mock.results[0]?.value as jest.Mock
 
     act(() => {
-      jest.advanceTimersByTime(14999)
+      Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'hidden'})
+      document.dispatchEvent(new Event('visibilitychange'))
     })
-    expect(mockRefreshGenerationTasks).not.toHaveBeenCalled()
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'visible'})
+      document.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(retainGenerationTaskSync).toHaveBeenCalledTimes(2)
+  })
 
-    act(() => {
-      jest.advanceTimersByTime(1)
-    })
-    expect(mockRefreshGenerationTasks).toHaveBeenCalledTimes(1)
+  test('local anonymous mode syncs user-owned tasks without guest ticket', async () => {
+    ;(useAuthStore as unknown as jest.Mock).mockImplementation((selector: (state: unknown) => unknown) => selector({session: null}))
+    const runtimeConfig = jest.requireMock('@/services/runtime-config') as {isLocalRuntimeEnvironment: jest.Mock}
+    runtimeConfig.isLocalRuntimeEnvironment.mockResolvedValue(true)
+    render(<HookProbe />)
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve() })
+    expect(retainGenerationTaskSync).toHaveBeenCalledWith(expect.objectContaining({principal: 'user'}))
   })
 
   test('已确认的任务在对应 history 删除后不会以卡片复活', () => {
@@ -448,9 +460,22 @@ describe('usePageModel', () => {
     fireEvent.click(screen.getByRole('button', {name: 'open-card'}))
 
     expect(Taro.navigateTo).toHaveBeenCalledWith({
-      url: '/pages/result/index?id=JD2026102500001&fromCard=1&jobId=task-unread-1',
+      url: '/pages/result/index?id=JD2026102500001&fromCard=1&jobId=task-unread-1&taskPrincipal=user',
     })
     expect(latestCardPressResult).toBeInstanceOf(Promise)
+  })
+
+  test('匹配已就绪时可以从首页返回结果页，Writer和面试继续后台运行', () => {
+    setGenerationTaskState([{id: 'task-matching-ready', status: 'running', stage: 'optimized',
+      progress: {analysis: 'done', matching: 'done', optimized: 'generating', interview: 'pending'},
+      resume_ready: false, background: true, read_at: null, confirmed_at: null, history_id: null,
+      company: '公司', position: '岗位', location: '', score: 80, error: null,
+      created_at: '2026-11-25T00:00:00Z', updated_at: '2026-11-25T00:00:00Z'}])
+    render(<HookProbe />)
+    fireEvent.click(screen.getByRole('button', {name: 'open-card'}))
+    expect(Taro.navigateTo).toHaveBeenCalledWith({
+      url: '/pages/result/index?fromCard=1&jobId=task-matching-ready&taskPrincipal=user',
+    })
   })
 
   test('从结果页返回首页时直接展示原卡片策略文案', () => {

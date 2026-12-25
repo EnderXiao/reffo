@@ -466,7 +466,7 @@ export const strategyResolutionSchema = z.object({
 
 export const v5ResumePlanSchema = z.object({
   schemaVersion: z.literal(V5_SCHEMA_VERSION),
-  writingFocusVersion: z.literal('writing-focus-v1').optional(),
+  writingFocusVersion: z.enum(['writing-focus-v1', 'writing-focus-v2']).optional(),
   writingFocus: z.array(z.object({
     focusId: nonEmptyString, targetId: nonEmptyString, targetKind: z.enum(['task', 'condition', 'attribute']),
     title: nonEmptyString, priority: z.enum(['core', 'supporting', 'optional', 'unclear']),
@@ -476,7 +476,7 @@ export const v5ResumePlanSchema = z.object({
   primaryFocusIds: stringArray.optional(),
   scopeSelectionDecisions: z.array(z.object({
     scopeId: nonEmptyString, disposition: z.enum(['selected', 'omitted']),
-    reason: z.enum(['incremental_coverage', 'concrete_practice', 'project_budget']),
+    reason: z.enum(['core_focus_protection', 'incremental_coverage', 'concrete_practice', 'project_budget']),
     focusIds: stringArray, alternativeScopeIds: stringArray,
   }).strict()).optional(),
   strategyProfile: strategyProfileSchema,

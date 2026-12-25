@@ -21,7 +21,7 @@ function getApiProxyTarget(): string {
   const env = getReffoEnv()
 
   if (env === 'nonprod') {
-    return 'https://api-nonprod.reffo.app'
+    return 'https://reffo-api-nonprod.onrender.com'
   }
 
   if (env === 'prod') {

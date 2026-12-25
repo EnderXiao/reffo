@@ -248,7 +248,7 @@ export default function PageView({
           className='share-page__copy'
           style={{transform: `translate3d(${swipeOffset * 0.14}px, 0, 0)`}}
         >
-          <View className='share-page__copy-content'>
+          <View className='share-page__copy-content share-page__copy-content--scroll'>
             {mode === 'job' ? (
               <>
                 <Text className='share-page__lead'>

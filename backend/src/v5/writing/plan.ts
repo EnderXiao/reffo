@@ -90,6 +90,11 @@ export function buildWritingPlan(input: {
     return [fact]
   })
   const factById = new Map(facts.map(fact => [fact.evidenceId, fact]))
+  // Featured skills and publications without writable text can be omitted.
+  blueprint.slots = blueprint.slots
+    .filter(slot => (slot.kind !== 'skill' && slot.sectionKey !== 'publications')
+      || slot.allowedEvidenceIds.some(id => factById.has(id)))
+    .map((slot, order) => ({...slot, order}))
   const scores = input.targeting ? targetingEvidenceScores(input.targeting.fit, input.targeting.targets, input.resume) : buildTargetEvidenceScores(input.resume, input.job)
   const primary = new Set(input.plan.writingFocusVersion
     ? input.plan.evidencePillars.filter(pillar => pillar.focusIds?.length).flatMap(pillar => pillar.evidenceIds)

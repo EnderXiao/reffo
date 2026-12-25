@@ -16,6 +16,8 @@ jest.mock('../storage', () => ({getJSON: jest.fn(), setJSON: jest.fn(), storage:
 
 const values = new Map<string, unknown>()
 const clone = <T,>(value: T): T => value == null ? value : JSON.parse(JSON.stringify(value)) as T
+const reordered = <T,>(value: T): T => JSON.parse(JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+  ? Object.fromEntries(Object.entries(item).reverse()) : item)) as T
 
 function fixture() {
   return createCompletionDocument({schemaVersion: 'resume-completion-v2', documentId: 'landing-document', blocks: [
@@ -133,7 +135,7 @@ describe('Landing 登录同步保留最新填写', () => {
     const a = fill(baseline, 'a', '需求原型')
     const b = fill(a.document, 'b', '优先级评估')
     const pending = history(a.document, [a.operation])
-    const remote = history(a.document)
+    const remote = reordered(history(a.document))
     values.set(PENDING_LANDING_HISTORIES_KEY, [pending])
     values.set(LATEST_RESULT_SESSION_KEY, session(history(b.document, [a.operation, b.operation]), pending))
     jest.mocked(resumeHistoryApi.getHistories).mockResolvedValue([remote])

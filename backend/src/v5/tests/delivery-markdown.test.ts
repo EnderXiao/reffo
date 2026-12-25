@@ -13,12 +13,13 @@ test('public output uses the skeleton while historical results retain artifact t
   expect(JSON.stringify(buildInterviewContext(result))).not.toContain('【待完善')
 })
 
-test('interview rejects editorial claim text but retains its source evidence for preparation', () => {
+test('interview strips cloze text but retains visible claim evidence for preparation', () => {
   const result = createV5ResultFixture()
   const claim = result.artifact.claims.find(item => !/^identity/.test(item.outputPath))!
   claim.outputText += '【待完善：填真实交付名称；参考页面原型；无则删去分句】'
   const context = buildInterviewContext(result)
-  expect(context.artifact.claims.some(item => item.claimId === claim.claimId)).toBe(false)
+  expect(context.artifact.claims.some(item => item.claimId === claim.claimId)).toBe(true)
+  expect(context.artifact.claims.find(item => item.claimId === claim.claimId)?.outputText).not.toContain('【待完善')
   expect(JSON.stringify(context.artifact)).not.toContain('页面原型')
   expect(context.resumeEvidenceBundle.evidenceAtoms.some(atom => claim.evidenceIds.includes(atom.evidenceId))).toBe(true)
 })

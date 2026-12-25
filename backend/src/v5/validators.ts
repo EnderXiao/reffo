@@ -1,10 +1,12 @@
-import { WRITING_FOCUS_VERSION, isWritingFocusPractice, measureWritingFocusCoverage, selectWritingProjectScopes, type WritingFocus } from '@/v5/planning/writing-focus'
+import { SUPPORTED_WRITING_FOCUS_VERSIONS, WRITING_FOCUS_VERSION, isWritingFocusPractice, measureWritingFocusCoverage, selectWritingEvidence, selectWritingProjectScopes, type WritingFocus } from '@/v5/planning/writing-focus'
 import { interviewDeliveryContradictions } from '@/v5/interview-delivery-boundaries'
+import { isInterviewerQuestion } from '@/v5/interview-question-direction'
 import { createHash } from 'node:crypto'
 import { formatTimelineHeading as timelineHeading } from '@/v5/composition/timeline-display'
 import { deriveInterviewCaseGroups } from '@/v5/interview-source-structure'
 import { interviewResultEvidenceAtoms, hasIncompleteInterviewResult } from '@/v5/interview-results'
-import { educationCompanion, educationDetailPriority, isEducationIdentityOnly } from '@/v5/writing/education'
+import {deliveredEvidenceIds} from '@/v5/interview-evidence'
+import { educationCompanion, educationDetailPriority, isEducationIdentityOnly, isScopeTimelineEvidence } from '@/v5/writing/education'
 import { isExactWorkScopeBrief, workScopeBrief } from '@/v5/writing/work-coverage'
 import { entryLayoutItemLimit } from '@/v5/writing/entry-layout'
 import type {
@@ -98,12 +100,9 @@ export const RELAXED_RELEASE_ADVISORY_CODES = new Set([
   'REQUIREMENT_MATCH_MISSING',
   'REQUIREMENT_MATCH_DUPLICATE',
   'MATCH_STRENGTH_INVALID',
-  'PLAN_BUSINESS_BUDGET_UNDER_TARGET',
-  'INVALID_BUSINESS_BULLET_POLICY',
+  // Keep this specific output-level warning as requested. Plan structure,
+  // scope attribution, source references and factual safety remain blocking.
   'BUSINESS_SCOPE_EVIDENCE_MISMATCH',
-  'SCOPE_NON_BUSINESS_EVIDENCE',
-  'OMIT_WITH_BUSINESS_CLAIM',
-  'TIMELINE_WITH_BUSINESS_CLAIM',
   'MINIMUM_BUSINESS_CONTENT_MISSING',
 ])
 
@@ -462,8 +461,10 @@ function identityEvidenceIds(resume: ResumeEvidenceBundle) {
 function timelineEvidenceIds(resume: ResumeEvidenceBundle) {
   const evidence = new Map(resume.evidenceAtoms.map(atom => [atom.evidenceId, atom]))
   return new Set(resume.timeline
-    .flatMap(item => item.evidenceIds)
-    .filter(id => evidence.get(id)?.claimType === 'timeline'))
+    .flatMap(item => item.evidenceIds.filter(id => {
+      const atom = evidence.get(id)
+      return atom && isScopeTimelineEvidence(atom, item)
+    })))
 }
 
 export function hasRenderableTimelineLine(
@@ -476,7 +477,7 @@ export function hasRenderableTimelineLine(
     const atom = evidence.get(id)
     return Boolean(
       atom
-      && atom.claimType === 'timeline'
+      && isScopeTimelineEvidence(atom, timeline)
       && atom.status !== 'excluded'
       && !atom.riskFlags.includes('sensitive_pii')
     )
@@ -576,6 +577,46 @@ export function buildDeterministicV5ResumePlan(input: {
     if (kind !== 'project' && kind !== 'research') continue
     projectLikeByScope.set(atom.sourceScopeId, [...(projectLikeByScope.get(atom.sourceScopeId) ?? []), atom])
   }
+  const educationScopes = input.resume.timeline.filter(item => item.kind === 'education')
+  const eligibleSkills = input.resume.evidenceAtoms
+    .filter(atom => atom.claimType === 'skill'
+      && evidenceCatalog.assessments.get(atom.evidenceId)?.allowedUses.includes('skill_item'))
+    .sort(compareAtoms)
+  const reservedItems = Math.min(
+    Math.max(0, input.policy.hardTotalListItemMax - input.policy.targetBusinessBulletMin),
+    Math.min(2, educationScopes.length) + Math.min(3, eligibleSkills.length)
+  )
+  const preliminaryBusinessTarget = input.writingFocus === undefined ? 0 : Math.max(0, Math.min(
+    allEligibleBusiness.length,
+    input.policy.targetBusinessBulletTarget,
+    Math.max(input.policy.targetBusinessBulletMin, input.policy.hardTotalListItemMax - reservedItems)
+  ))
+  const workAtoms = allEligibleBusiness.filter(atom => ['experience', 'internship'].includes(timeline.get(atom.sourceScopeId)?.kind ?? ''))
+  const workAnchorCandidates = [...new Set(workAtoms.map(atom => atom.sourceScopeId))].map(scopeId =>
+    workAtoms.filter(atom => atom.sourceScopeId === scopeId).sort(compareAtoms)[0]!)
+  const workSeedLimit = Math.min(preliminaryBusinessTarget, Math.ceil(preliminaryBusinessTarget / 2),
+    workAnchorCandidates.length)
+  let workSeedEvidenceIds = input.writingFocus === undefined ? [] : selectWritingEvidence({
+    atoms: workAnchorCandidates,
+    focus: input.writingFocus,
+    projectScopeIds: new Set(),
+    limit: workSeedLimit,
+    projectLimit: 0,
+    targetingScores: input.targetingScores,
+    compareAtoms,
+  })
+  // Preserve a second concrete contribution in the current work scope when
+  // the source has enough material and the overall business budget permits it.
+  if (input.writingFocus !== undefined && preliminaryBusinessTarget > 1) {
+    const currentWorkScope = input.resume.timeline.filter(item => ['experience', 'internship'].includes(item.kind)
+      && workAtoms.some(atom => atom.sourceScopeId === item.scopeId))
+      .sort((left, right) => (right.start ?? '').replace(/\s/gu, '').localeCompare((left.start ?? '').replace(/\s/gu, '')))[0]
+    if (currentWorkScope && workSeedEvidenceIds.filter(id => evidence.get(id)?.sourceScopeId === currentWorkScope.scopeId).length === 1) {
+      const secondWorkEvidence = workAtoms.filter(atom => atom.sourceScopeId === currentWorkScope.scopeId
+        && !workSeedEvidenceIds.includes(atom.evidenceId)).sort(compareAtoms)[0]
+      if (secondWorkEvidence) workSeedEvidenceIds = [...workSeedEvidenceIds, secondWorkEvidence.evidenceId]
+    }
+  }
   const legacyProjectScopeIds = new Set([...projectLikeByScope]
     .map(([scopeId, atoms]) => ({
       scopeId,
@@ -594,12 +635,11 @@ export function buildDeterministicV5ResumePlan(input: {
     .map(item => item.scopeId))
   // The entry adapter retains safe same-scope practice across each kept work
   // history. Credit that actual pool before comparing additional projects.
-  const retainedWorkScopes = new Set(input.preserveWorkCoverage ? input.resume.timeline
-    .filter(scope => ['experience', 'internship'].includes(scope.kind)).map(scope => scope.scopeId) : [])
-  const initialWorkPractice = allEligibleBusiness.filter(atom => retainedWorkScopes.has(atom.sourceScopeId))
   const focusSelection = input.writingFocus !== undefined ? selectWritingProjectScopes({
-    scopes: projectLikeByScope, focus: input.writingFocus, retainedWorkEvidenceIds: initialWorkPractice.map(atom => atom.evidenceId),
-    retainedWorkAtoms: initialWorkPractice,
+    // Only the work anchors actually seeded into this body budget count as
+    // already covered. The rest of the source catalog must not suppress projects.
+    scopes: projectLikeByScope, focus: input.writingFocus, retainedWorkEvidenceIds: workSeedEvidenceIds,
+    retainedWorkAtoms: workSeedEvidenceIds.map(id => evidence.get(id)!).filter(Boolean),
     limit: input.policy.hardProjectMax, compareAtoms,
     softTarget: input.policy.projectSelectionPolicy === 'source_facets_v1' ? input.policy.projectSelectionTarget : undefined,
   }) : undefined
@@ -608,19 +648,10 @@ export function buildDeterministicV5ResumePlan(input: {
     const kind = timeline.get(atom.sourceScopeId)?.kind
     return (kind !== 'project' && kind !== 'research') || permittedProjectScopeIds.has(atom.sourceScopeId)
   })
-  const educationScopes = input.resume.timeline.filter(item => item.kind === 'education')
-  const eligibleSkills = input.resume.evidenceAtoms
-    .filter(atom => (
-      atom.claimType === 'skill'
-      && evidenceCatalog.assessments.get(atom.evidenceId)?.allowedUses.includes('skill_item')
-    ))
-    .sort(compareAtoms)
-  const reservedItems = Math.min(
-    Math.max(0, input.policy.hardTotalListItemMax - input.policy.targetBusinessBulletMin),
-    Math.min(2, educationScopes.length) + Math.min(3, eligibleSkills.length)
-  )
-  const duplicateWorkScopes = duplicateTimelineOnlyScopes(input.resume, new Set(eligibleBusiness.map(atom => atom.sourceScopeId)))
-  const scopeBriefCount = input.preserveWorkCoverage ? input.resume.timeline.filter(scope =>
+  const duplicateWorkScopes = input.preserveWorkCoverage
+    ? new Set<string>()
+    : duplicateTimelineOnlyScopes(input.resume, new Set(eligibleBusiness.map(atom => atom.sourceScopeId)))
+  const scopeBriefCount = input.writingFocus === undefined && input.preserveWorkCoverage ? input.resume.timeline.filter(scope =>
     !duplicateWorkScopes.has(scope.scopeId) && hasRenderableTimelineLine(scope, evidence)
     && !eligibleBusiness.some(atom => atom.sourceScopeId === scope.scopeId)
     && workScopeBrief(input.resume, scope.scopeId)).length : 0
@@ -629,6 +660,26 @@ export function buildDeterministicV5ResumePlan(input: {
     input.policy.targetBusinessBulletTarget - Math.min(scopeBriefCount, Math.max(0, input.policy.targetBusinessBulletTarget - 1)),
     Math.max(input.policy.targetBusinessBulletMin, input.policy.hardTotalListItemMax - reservedItems - scopeBriefCount)
   ))
+  let selectedBusinessIds: string[]
+  const selectedBusinessBulletBudgetByScope = new Map<string, number>()
+  if (input.writingFocus !== undefined) {
+    const projectScopeIds = new Set([...permittedProjectScopeIds].filter(scopeId =>
+      ['project', 'research'].includes(timeline.get(scopeId)?.kind ?? '')))
+    selectedBusinessIds = selectWritingEvidence({
+      atoms: eligibleBusiness,
+      focus: input.writingFocus,
+      projectScopeIds,
+      limit: businessTarget,
+      projectLimit: input.policy.hardProjectMax,
+      seedEvidenceIds: workSeedEvidenceIds,
+      targetingScores: input.targetingScores,
+      compareAtoms,
+    })
+    for (const id of selectedBusinessIds) {
+      const scopeId = evidence.get(id)!.sourceScopeId
+      selectedBusinessBulletBudgetByScope.set(scopeId, (selectedBusinessBulletBudgetByScope.get(scopeId) ?? 0) + 1)
+    }
+  } else {
   const anchorIds: string[] = []
   const anchorSet = new Set<string>()
   const selectedScopeCounts = new Map<string, number>()
@@ -650,14 +701,7 @@ export function buildDeterministicV5ResumePlan(input: {
       if (anchor && anchorSet.has(anchor.evidenceId)) reservedWorkAnchors.add(anchor.evidenceId)
     }
   }
-  if (input.writingFocus !== undefined) {
-    // Reserve a concrete anchor in each selected project before secondary detail
-    // consumes the remaining body budget. Project selection has already seen all scopes.
-    for (const scopeId of permittedProjectScopeIds) addAnchor(eligibleBusiness.find(atom => atom.sourceScopeId === scopeId))
-    for (const focus of input.writingFocus) {
-      if (!focus.evidenceIds.some(id => anchorSet.has(id))) addAnchor(eligibleBusiness.find(atom => focus.evidenceIds.includes(atom.evidenceId)))
-    }
-  } else if (input.targetingTaskEvidence?.size) {
+  if (input.targetingTaskEvidence?.size) {
     // Cover supported core tasks before generic legacy qualifications consume the budget.
     const groups = [...input.targetingTaskEvidence.values()].map(ids => eligibleBusiness.filter(atom => ids.includes(atom.evidenceId)))
       .filter(atoms => atoms.length).sort((left, right) => compareAtoms(left[0], right[0]))
@@ -691,8 +735,8 @@ export function buildDeterministicV5ResumePlan(input: {
     addAnchor(candidate)
   }
   const protectedClaimTypes = new Set<EvidenceAtom['claimType']>()
-  const targetedTaskGroups = input.writingFocus?.map(focus => focus.evidenceIds) ?? (input.targetingScores && input.targetingTaskEvidence
-    ? [...input.targetingTaskEvidence.values()] : [])
+  const targetedTaskGroups = input.targetingScores && input.targetingTaskEvidence
+    ? [...input.targetingTaskEvidence.values()] : []
   const ensureClaimType = (claimType: EvidenceAtom['claimType']) => {
     if (anchorIds.some(id => evidence.get(id)?.claimType === claimType)) {
       protectedClaimTypes.add(claimType)
@@ -742,7 +786,9 @@ export function buildDeterministicV5ResumePlan(input: {
     })
     .slice(0, enrichmentLimit)
     .map(atom => atom.evidenceId)
-  const selectedBusinessIds = [...anchorIds, ...enrichmentIds]
+  selectedBusinessIds = [...anchorIds, ...enrichmentIds]
+  for (const [scopeId, count] of selectedScopeCounts) selectedBusinessBulletBudgetByScope.set(scopeId, count)
+  }
   const selectedByScope = new Map<string, string[]>()
   for (const evidenceId of selectedBusinessIds) {
     const atom = evidence.get(evidenceId)!
@@ -753,7 +799,7 @@ export function buildDeterministicV5ResumePlan(input: {
     .filter(item => ['experience', 'internship', 'project', 'research'].includes(item.kind))
     .map(item => {
       const selectedEvidenceIds = selectedByScope.get(item.scopeId) ?? []
-      const bulletBudget = selectedScopeCounts.get(item.scopeId) ?? 0
+      const bulletBudget = selectedBusinessBulletBudgetByScope.get(item.scopeId) ?? 0
       const isWork = item.kind === 'experience' || item.kind === 'internship'
       const hasVerifiedTimeline = hasRenderableTimelineLine(item, evidence)
       const treatment: V5ResumePlan['scopePlans'][number]['treatment'] = duplicateScopes.has(item.scopeId) ? 'omit' : isWork
@@ -912,7 +958,7 @@ export function validateV5ResumePlan(input: {
     }))
   }
   const allSelected = selectedPlanEvidence(input.plan)
-  if (input.plan.writingFocusVersion === WRITING_FOCUS_VERSION) {
+  if (input.plan.writingFocusVersion && SUPPORTED_WRITING_FOCUS_VERSIONS.includes(input.plan.writingFocusVersion)) {
     const focuses = input.plan.writingFocus ?? [], ids = new Set(focuses.map(focus => focus.focusId))
     if (!input.plan.writingFocus || !input.plan.primaryFocusIds || !input.plan.scopeSelectionDecisions
       || ids.size !== focuses.length || input.plan.primaryFocusIds.some(id => !ids.has(id))
@@ -935,7 +981,7 @@ export function validateV5ResumePlan(input: {
     }
   } else if (input.plan.writingFocus || input.plan.primaryFocusIds || input.plan.scopeSelectionDecisions) {
     issues.push(issue({code: 'WRITING_FOCUS_INVALID', outputPath: 'writingFocusVersion',
-      message: '写作主线字段缺少受支持的版本。', expectedConstraint: '新主线字段须使用 writing-focus-v1'}))
+      message: '写作主线字段缺少受支持的版本。', expectedConstraint: '新主线字段须使用 writing-focus-v1 或 writing-focus-v2'}))
   }
   for (const evidenceId of allSelected) {
     const atom = evidence.get(evidenceId)
@@ -1642,11 +1688,13 @@ function isTimelineOutputPath(outputPath: string) {
 
 function timelineClaimScopeIds(
   claim: GeneratedResumeArtifact['claims'][number],
-  evidence: ReadonlyMap<string, EvidenceAtom>
+  evidence: ReadonlyMap<string, EvidenceAtom>,
+  allowedEvidence: ReadonlySet<string>
 ) {
   return [...new Set(claim.evidenceIds
+    .filter(id => allowedEvidence.has(id))
     .map(id => evidence.get(id))
-    .filter((atom): atom is EvidenceAtom => Boolean(atom && atom.claimType === 'timeline'))
+    .filter((atom): atom is EvidenceAtom => Boolean(atom))
     .map(atom => atom.sourceScopeId))]
 }
 
@@ -2247,7 +2295,7 @@ export function validateGeneratedResumeArtifact(input: {
       continue
     }
     if (isTimelineOutputPath(claim.outputPath)) {
-      const timelineScopes = timelineClaimScopeIds(claim, evidence)
+      const timelineScopes = timelineClaimScopeIds(claim, evidence, allowedTimelineEvidence)
       const plannedAsTimelineLine = timelineScopes.length === 1
         && scopePlanById.get(timelineScopes[0])?.treatment === 'timeline_line'
       if (!plannedAsTimelineLine) {
@@ -2431,7 +2479,7 @@ export function validateGeneratedResumeArtifact(input: {
     }
     if (input.textPolicy === 'supported_writing_v1' && !isIdentityClaim && !isTimelineOutputPath(claim.outputPath)) {
       issues.push(...inspectSupportedWriting(claim.outputText, sourceAtomsForWritingInspection(atoms, writingExcerpts), claim.outputPath,
-        Boolean(input.entryParagraphPaths)))
+        Boolean(input.entryParagraphPaths)).map(issue => ({...issue, claimId: claim.claimId})))
     }
     const weakestRank = Math.min(...atoms.map(atom => attributionRank(atom.attributionLevel)))
     if (attributionRank(claim.attributionLevel) > weakestRank || hasUnsafeStrongVerb(claim.outputText, atoms)) {
@@ -2556,7 +2604,7 @@ export function validateGeneratedResumeArtifact(input: {
       isTimelineOutputPath(claim.outputPath)
       && (
         claim.outputPath === `timeline.${scopePlan.scopeId}`
-        || timelineClaimScopeIds(claim, evidence).includes(scopePlan.scopeId)
+        || timelineClaimScopeIds(claim, evidence, allowedTimelineEvidence).includes(scopePlan.scopeId)
       )
     ))
     if (scopePlan.treatment === 'timeline_line') {
@@ -2973,6 +3021,7 @@ export function validateInterviewPreparation(input: {
   const issues: ValidationIssue[] = []
   const evidence = new Map(input.resume.evidenceAtoms.map(atom => [atom.evidenceId, atom]))
   const requirements = new Set(input.job.requirementAtoms.map(atom => atom.requirementId))
+  const deliveredIds = deliveredEvidenceIds(input.artifact, input.resume)
   const contexts = new Set(input.job.sourcedContext.map(item => item.contextId))
   const scopes = new Set(input.resume.timeline.map(item => item.scopeId))
   const caseByEvidence = new Map(deriveInterviewCaseGroups(input.resume)
@@ -3001,6 +3050,11 @@ export function validateInterviewPreparation(input: {
       question.relatedRequirementIds,
       question.assumptionContextIds
     )
+    const undelivered = question.relatedEvidenceIds.filter(id => !deliveredIds.has(id))
+    if (undelivered.length) issues.push(issue({code: 'INTERVIEW_UNDELIVERED_EVIDENCE',
+      outputPath: `questions[${index}].relatedEvidenceIds`, evidenceIds: undelivered,
+      message: '面试问题引用了最终相契简历正文中未交付的源材料。',
+      expectedConstraint: '面试官问题只能依据最终简历可见事实'}))
     if (question.category === 'project_deep_dive' && caseIds(question.relatedEvidenceIds).size > 1
       && !/分别|对比|比较|各自/u.test(question.question)) {
       issues.push(issue({ code: 'INTERVIEW_CASE_GROUP_MIXED', outputPath: `questions[${index}].question`,
@@ -3028,10 +3082,20 @@ export function validateInterviewPreparation(input: {
   const storyEvidenceSets = new Set<string>()
   for (const [index, story] of input.preparation.storyRecommendations.entries()) {
     checkReferences(`storyRecommendations[${index}]`, story.evidenceIds, [], [])
+    const undeliveredStoryEvidence = story.evidenceIds.filter(id => !deliveredIds.has(id))
+    if (undeliveredStoryEvidence.length) issues.push(issue({code: 'INTERVIEW_UNDELIVERED_EVIDENCE',
+      outputPath: `storyRecommendations[${index}].evidenceIds`, evidenceIds: undeliveredStoryEvidence,
+      message: '故事建议引用了最终相契简历正文中未交付的源材料。',
+      expectedConstraint: '面试故事只能依据最终简历可见事实'}))
     const linkedRequirements = new Set<string>()
     for (const [linkIndex, link] of (story.requirementLinks ?? []).entries()) {
       const outputPath = `storyRecommendations[${index}].requirementLinks[${linkIndex}]`
       checkReferences(outputPath, link.evidenceIds, [link.requirementId], [])
+      const undeliveredLinkEvidence = link.evidenceIds.filter(id => !deliveredIds.has(id))
+      if (undeliveredLinkEvidence.length) issues.push(issue({code: 'INTERVIEW_UNDELIVERED_EVIDENCE',
+        outputPath: `${outputPath}.evidenceIds`, evidenceIds: undeliveredLinkEvidence, requirementIds: [link.requirementId],
+        message: '故事岗位关联引用了最终相契简历正文中未交付的源材料。',
+        expectedConstraint: '故事岗位关联只能使用最终简历可见事实'}))
       if (linkedRequirements.has(link.requirementId)) issues.push(issue({
         code: 'INTERVIEW_REQUIREMENT_LINK_DUPLICATED', outputPath,
         evidenceIds: link.evidenceIds, requirementIds: [link.requirementId],
@@ -3144,7 +3208,16 @@ export function validateInterviewPreparation(input: {
     }
   }
   for (const [index, followUp] of input.preparation.followUpQuestions.entries()) {
-    checkReferences(`followUpQuestions[${index}]`, [], followUp.relatedRequirementIds, followUp.assumptionContextIds)
+    const path = `followUpQuestions[${index}]`
+    checkReferences(path, [], followUp.relatedRequirementIds, followUp.assumptionContextIds)
+    if (isInterviewerQuestion(followUp.question)) {
+      issues.push(issue({
+        code: 'INTERVIEW_FOLLOW_UP_DIRECTION_INVALID',
+        outputPath: `${path}.question`,
+        message: '反问要求候选人解释自己的经历或贡献，提问角色方向错误。',
+        expectedConstraint: '由候选人向面试官提出可由对方回答的岗位、团队或工作问题。',
+      }))
+    }
   }
 
   return { passed: !issues.some(item => item.severity === 'error'), issues, value: input.preparation }

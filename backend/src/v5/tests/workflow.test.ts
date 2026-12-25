@@ -460,10 +460,13 @@ class RoutingProvider implements LlmProvider {
     } else throw new Error(`unexpected prompt version: ${version}`)
 
     if (version.includes('-p01-') || version.includes('-p01r-')) {
-      const candidate = value as ResumeExtractionCandidate
+      const {coverageClaim: _coverageClaim, ...candidate} = value as ResumeExtractionCandidate
       value = { ...candidate, factCandidates: candidate.factCandidates.map(({
         blockRelativeSpan, verbatimText, normalizedClaim, numericAtoms, ...annotation
       }) => annotation) }
+    } else if (version.includes('-p02-') || version.includes('-p02r-')) {
+      const {coverageClaim: _coverageClaim, ...candidate} = value as JobExtractionCandidate
+      value = candidate
     }
     const parsed = input.structuredOutput?.schema.safeParse(value)
     if (parsed && !parsed.success) throw new Error(`fake output schema mismatch: ${parsed.error.message}`)
@@ -1568,9 +1571,9 @@ describe('v5 production adaptive workflow', () => {
   })
 
   test.each([
-    ['参与团队产品迭代。', 'blocked_quality_validation'],
+    ['参与团队产品迭代。', 'deliver'],
     ['参与团队交付30个功能。', 'blocked_fact_validation'],
-  ] as const)('classifies Writer failure without retry: %s', async (text, state) => {
+  ] as const)('classifies Writer quality and fact outcomes without extra calls: %s', async (text, expected) => {
     const delegate = new RoutingProvider()
     const provider: LlmProvider = { complete: async input => {
       const response = await delegate.complete(input)
@@ -1580,7 +1583,13 @@ describe('v5 production adaptive workflow', () => {
       return { ...response, content: JSON.stringify(composition) }
     } }
     const workflow = new V5ResumeOptimizationWorkflow({ provider, enableDefaultSubscribers: false, artifactGenerationMode: 'writer_v1' })
-    await expect(workflow.run({ resumeMarkdown: FIXTURE_RESUME, jobDescription: FIXTURE_JD })).rejects.toMatchObject({ state })
+    if (expected === 'deliver') {
+      const result = await workflow.run({ resumeMarkdown: FIXTURE_RESUME, jobDescription: FIXTURE_JD })
+      expect(result.deliveryDecision).toBe('deliver')
+      expect(result.validationIssues).toContainEqual(expect.objectContaining({code: 'WRITER_CORE_RESULT_OMITTED', severity: 'warning'}))
+    } else {
+      await expect(workflow.run({ resumeMarkdown: FIXTURE_RESUME, jobDescription: FIXTURE_JD })).rejects.toMatchObject({ state: expected })
+    }
     expect(delegate.promptVersions).toHaveLength(4)
   })
 

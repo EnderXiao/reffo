@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test'
 import type {GenerationJob, GenerationJobPayload} from '@/types/generation-job'
-import {assertGenerationJobVersion, generationJobRetryChanges, GenerationJobVersionError} from './generation-job-version'
-import {GenerationJobWorker} from './generation-jobs'
+import {assertGenerationJobVersion, currentGenerationStageFingerprints, generationJobRetryChanges, GenerationJobVersionError} from './generation-job-version'
+import {GenerationJobWorker, jobHistory} from './generation-jobs'
 import type {v5SingleStepAdapter} from '@/v5/single-step-adapter'
 import type {ResumeHistoryRecord} from '@/types'
 import {V5WorkflowBlockedError} from '@/v5/errors'
@@ -19,7 +19,8 @@ function makeJob(overrides: Partial<GenerationJob> = {}): GenerationJob {
     ...overrides}
 }
 
-function workerHarness(initial: GenerationJob, options: {existingHistory?: ResumeHistoryRecord; matchingError?: Error} = {}) {
+function workerHarness(initial: GenerationJob, options: {existingHistory?: ResumeHistoryRecord; matchingError?: Error;
+  generated?: Awaited<ReturnType<typeof v5SingleStepAdapter.generate>>; interruptBeforeSave?: boolean} = {}) {
   let current = structuredClone(initial)
   const calls = {model: 0, quota: [] as boolean[], historySave: 0}
   const repository: ConstructorParameters<typeof GenerationJobWorker>[0] = {
@@ -28,6 +29,17 @@ function workerHarness(initial: GenerationJob, options: {existingHistory?: Resum
     patch: async (_user, _id, changes, guard) => {
       if (guard?.lease && guard.lease !== current.lease_token) return null
       current = {...current, ...structuredClone(changes)}
+      return current
+    },
+    commit: async (_job, changes, history) => {
+      if (changes.status === 'completed' && options.interruptBeforeSave) return null
+      if (history) calls.historySave++
+      current = {...current, ...structuredClone(changes), ...(changes.status === 'completed' ? {lease_token: null} : {})}
+      return current
+    },
+    stop: async (_owner, _id, failure) => {
+      if (!failure) return null
+      current = {...current, status: 'failed', payload: failure.payload, error: failure.error, lease_token: null}
       return current
     },
     quota: async (_job, consume) => {calls.quota.push(consume)},
@@ -39,19 +51,59 @@ function workerHarness(initial: GenerationJob, options: {existingHistory?: Resum
       return {runId: 'test', data: analysis, steps: [], remainingBudgetMs: 0, cache: {status: 'miss'}} as Awaited<ReturnType<typeof v5SingleStepAdapter.analyze>>
     },
     match: async () => {calls.model++; throw options.matchingError ?? new Error('test stops after analysis')},
-    generate: async () => {calls.model++; throw new Error('unexpected generation')},
-    interview: async () => {calls.model++; throw new Error('unexpected interview')},
+    generate: async () => {
+      calls.model++
+      if (options.generated) return options.generated
+      throw new Error('unexpected generation')
+    },
   }
   const histories: ConstructorParameters<typeof GenerationJobWorker>[2] = {
     findById: async () => options.existingHistory ?? null,
-    save: async () => {calls.historySave++; return {id: `JD-${current.id}`} as ResumeHistoryRecord},
-    update: async () => {calls.historySave++; return {id: `JD-${current.id}`} as ResumeHistoryRecord},
   }
   return {worker: new GenerationJobWorker(repository, adapter, histories, () => fingerprint),
     getJob: () => current, calls}
 }
 
 describe('生成版本与显式重试', () => {
+  test('无正文的旧任务重试后，新正文与实际版本同时写回；中断后仅续存', async () => {
+    const job = makeJob({stage: 'optimized', status: 'failed', quota_charged: true})
+    const current = currentGenerationStageFingerprints()
+    const matching = {match_score: 70, skill_match: {matched: []}, hard_requirements_match: {},
+      optimization_suggestions: []} as unknown as NonNullable<GenerationJobPayload['matching']>
+    job.payload = {...job.payload, analysis, matching, releaseFingerprint: 'old',
+      stageFingerprints: {...current, generation: 'old-writing-policy'},
+      failure: {code: 'V5_SUPPORTED_WRITING_BLOCKED', stage: 'optimized', issueCodes: ['WRITER_EDITORIAL_LEAK'],
+        retryable: false, action: 'inspect_stage_validation', occurredAt: now}}
+    const claimed = {...job, ...generationJobRetryChanges(job, fingerprint, now), status: 'running' as const, lease_token: 'new-lease'}
+    const generated = {runId: 'new-run', parentRunId: 'matching-run', steps: [], remainingBudgetMs: undefined,
+      data: {optimized_resume: '新正文', changes_summary: [], preparation_topics: [], strategy_review: undefined, improvement_score: null}}
+    const first = workerHarness(claimed, {generated, interruptBeforeSave: true})
+    await first.worker.execute(claimed)
+    const checkpoint = first.getJob()
+    expect(checkpoint.payload).toMatchObject({analysis, matching, optimized: generated.data, stageFingerprints: current})
+    expect(checkpoint.payload).not.toHaveProperty('failure')
+    expect(first.calls.model).toBe(1)
+    expect(first.calls.quota).toEqual([])
+    const resumed = workerHarness(checkpoint)
+    await resumed.worker.execute(checkpoint)
+    expect(resumed.getJob().status).toBe('completed')
+    expect(resumed.calls.model).toBe(0)
+    expect(resumed.calls.quota).toEqual([])
+  })
+  test('简历已交付时可以在没有面试建议的情况下保存历史', () => {
+    const job = makeJob({stage: 'saving'})
+    job.payload = {
+      ...job.payload,
+      analysis,
+      matching: {match_score: 70, skill_match: {matched: []}, hard_requirements_match: {}, optimization_suggestions: []} as unknown as NonNullable<GenerationJobPayload['matching']>,
+      optimized: {optimized_resume: '# 已交付简历', changes_summary: [], preparation_topics: [],
+        strategy_review: undefined, improvement_score: null},
+    }
+    const history = jobHistory(job)
+    expect(history.progress).toEqual({analysis: 'done', matching: 'done', optimized: 'done', interview: 'pending'})
+    expect(history.process_result).not.toHaveProperty('interview')
+  })
+
   test('旧的部分结果不能混入新版本，纯输入可以执行', () => {
     const job = makeJob()
     expect(() => assertGenerationJobVersion(job.payload, fingerprint)).not.toThrow()
@@ -155,9 +207,12 @@ describe('生成版本与显式重试', () => {
     const job = makeJob({stage: 'saving'})
     job.payload.failure = {code: 'GENERATION_FAILED', stage: 'saving', issueCodes: [], retryable: false,
       action: 'inspect_harness_events', occurredAt: now}
-    // findById 的契约是领域对象（camelCase）：已有正文明细视为用户已编辑，不能重跑覆盖。
-    const existing = {id: `JD-${job.id}`, optimizedContent: '用户后来填写的正文'} as unknown as ResumeHistoryRecord
-    const harness = workerHarness(job, {existingHistory: existing})
+    const existing = {
+      id: `JD-${job.id}`,
+      optimized_content: '用户后来填写的正文',
+      progress: {analysis: 'done', matching: 'done', optimized: 'done', interview: 'pending'},
+    } satisfies Pick<ResumeHistoryRecord, 'id' | 'optimized_content' | 'progress'>
+    const harness = workerHarness(job, {existingHistory: existing as ResumeHistoryRecord})
     await harness.worker.execute(job)
     expect(harness.calls.model).toBe(0)
     expect(harness.calls.historySave).toBe(0)

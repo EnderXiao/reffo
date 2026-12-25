@@ -104,6 +104,40 @@ const returnCard: HomeCardItem = {
 }
 
 describe('结果页', () => {
+  test.each([false, true])('完成按钮只保留文字并保持点击与保存状态（fromCard=%s）', enteredFromCard => {
+    const handleComplete = jest.fn(async () => undefined)
+    const props = {...model, enteredFromCard, needsCompletion: true, canEditHistory: true, handleComplete,
+      progress: {...model.progress, interview: 'generating' as const}}
+    const {rerender} = render(<PageView {...props} />)
+    const completeAction = screen.getByText('完成').closest('.reffo-result__action')!
+    expect(completeAction).not.toBeNull()
+    expect(completeAction.querySelector('.reffo-result__action-icon')).toBeNull()
+    fireEvent.click(completeAction)
+    expect(handleComplete).toHaveBeenCalledTimes(1)
+
+    rerender(<PageView {...props} isCompleting />)
+    const savingAction = screen.getByText('保存中…').closest('.reffo-result__action')!
+    expect(savingAction.querySelector('.reffo-result__action-icon')).toBeNull()
+    fireEvent.click(savingAction)
+    expect(handleComplete).toHaveBeenCalledTimes(1)
+  })
+
+  test('面试仍在生成时背景停在简历阶段，不提前全绿', () => {
+    const props = {
+      ...model,
+      progress: {...model.progress, interview: 'generating' as const},
+      progressPercent: 66.667,
+    }
+    const {container, rerender} = render(<PageView {...props} />)
+    const root = container.querySelector('.reffo-result') as HTMLElement
+
+    expect(root.className).not.toContain('reffo-result--progress-complete')
+    expect(root.style.getPropertyValue('--reffo-result-progress')).toBe('66.667%')
+
+    rerender(<PageView {...props} progress={{...props.progress, interview: 'done' as const}} progressPercent={100} />)
+    expect(container.querySelector('.reffo-result')?.className).toContain('reffo-result--progress-complete')
+  })
+
   test('从卡片返回先退场结果内容，再执行页面缩卡', () => {
     jest.useFakeTimers()
     Object.defineProperty(document, 'startViewTransition', {
@@ -273,6 +307,15 @@ describe('结果页', () => {
 
     expect(handleRetryStage).toHaveBeenCalledWith('interview')
     expect(screen.queryByText('面试建议生成失败，请稍后重试')).toBeNull()
+  })
+
+  test('匹配先显示第一栏，简历就绪后自动显示第二栏且不等待面试', () => {
+    const {rerender} = render(<PageView {...model} progress={{analysis: 'done', matching: 'done', optimized: 'generating', interview: 'pending'}} />)
+    expect(screen.getByLabelText('岗位分析').className).toContain('reffo-result__tab--active')
+    rerender(<PageView {...model} progress={{analysis: 'done', matching: 'done', optimized: 'done', interview: 'generating'}} />)
+    expect(screen.getByLabelText('最佳简历').className).toContain('reffo-result__tab--active')
+    expect(screen.getByLabelText('面试建议').className).not.toContain('reffo-result__tab--active')
+    expect(screen.getByText('完成')).toBeTruthy()
   })
 
   test('生成中的 tab 仍保持阻塞提示，不触发重试', () => {

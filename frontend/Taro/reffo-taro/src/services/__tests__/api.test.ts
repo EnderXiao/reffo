@@ -64,6 +64,13 @@ describe('ApiClient', () => {
   });
 
   describe('认证 token 管理', () => {
+    test('预览请求关闭重试时，传输超时只发送一次 POST', async () => {
+      mockRequest.mockRejectedValueOnce({errMsg: 'request:fail timeout'});
+      await expect(apiClient.post('/mvp/landing/recommendations', {}, {timeout: 32000, retry: false})).rejects.toThrow();
+      expect(mockRequest).toHaveBeenCalledTimes(1);
+      expect(mockRequest.mock.calls[0][0]).toMatchObject({timeout: 32000});
+    });
+
     test('应该能设置认证 token', () => {
       const token = 'test-token-123';
       apiClient.setAuthToken(token);
@@ -147,6 +154,33 @@ describe('ApiClient', () => {
       const callArgs = mockRequest.mock.calls[0][0];
       expect(callArgs.header['Authorization']).toBe('Bearer test-token');
     });
+  });
+
+  test('访客请求不继承 Bearer 且不泄露内部配置', async () => {
+    mockRequest.mockClear();
+    apiClient.setAuthToken('signed-in-user');
+    await apiClient.post('/generation-jobs/guest-session', {}, {
+      omitAuthToken: true,
+      header: {Authorization: 'Bearer override', authorization: 'Bearer lowercase'},
+    });
+    const headers = mockRequest.mock.calls[0][0].header;
+    expect(Object.keys(headers).some(key => key.toLowerCase() === 'authorization')).toBe(false);
+    expect(mockRequest.mock.calls[0][0]).not.toHaveProperty('omitAuthToken');
+    expect(apiClient.getAuthToken()).toBe('signed-in-user');
+    await apiClient.post('/generation-jobs/task/claim', {}, {header: {'X-Reffo-Guest-Token': 'ticket'}});
+    expect(mockRequest.mock.calls[1][0].header).toMatchObject({
+      Authorization: 'Bearer signed-in-user', 'X-Reffo-Guest-Token': 'ticket',
+    });
+  });
+
+  test('账号切换后不把原账号的失败写入重试到新账号', async () => {
+    const client = new ApiClient({baseURL: 'http://localhost:3000/api/v1', enableLog: false, retry: {
+      maxRetries: 1, delay: 0, onRetry: () => {client.setAuthToken('owner-b'); client.setAuthToken('owner-a');},
+    }});
+    client.setAuthToken('owner-a');
+    mockRequest.mockRejectedValueOnce(new RequestError('网络错误', 'NETWORK_ERROR'));
+    await expect(client.post('/generation-jobs/task/claim', {})).rejects.toMatchObject({code: 'SESSION_CHANGED'});
+    expect(mockRequest).toHaveBeenCalledTimes(1);
   });
 
   describe('POST 请求', () => {
@@ -350,7 +384,7 @@ describe('ApiClient', () => {
       }
     });
 
-    test('开启日志时业务错误保留后端诊断详情', async () => {
+    test('开启日志时仅记录安全诊断字段并保留请求错误详情', async () => {
       const details = {
         run_id: 'run-123',
         error_code: 'V5_SUPPORTED_WRITING_BLOCKED',
@@ -386,8 +420,10 @@ describe('ApiClient', () => {
         expect(errorLog).toHaveBeenCalledWith('[API Error]', expect.objectContaining({
           code: 'GENERATE_FAILED',
           statusCode: 422,
-          details,
+          traceId: expect.any(String),
         }))
+        expect(errorLog.mock.calls[0][1]).not.toHaveProperty('details')
+        expect(errorLog.mock.calls[0][1]).not.toHaveProperty('message')
       } finally {
         errorLog.mockRestore()
       }

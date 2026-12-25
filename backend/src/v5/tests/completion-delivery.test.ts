@@ -40,7 +40,7 @@ test('a sourced child project owns its finding blank while independent child stu
 function duplicateParagraphDocument() {
   const text = '负责问卷与访谈，形成研究材料。'
   const segments: EntrySegment[] = [{kind: 'fact', text: '负责问卷与访谈', evidenceIds: ['e1']},
-    {kind: 'optional_gap_clause', template: 'research_problem', candidates: []},
+    {kind: 'optional_gap_clause', template: 'research_problem'},
     {kind: 'fact', text: '，形成研究材料。', evidenceIds: ['e1']}]
   const artifactMarkdown = `# 示例\n\n- ${text}\n- ${text}`
   return {artifactMarkdown, document: buildCompletionDocument({documentId: 'generation:stable', artifactMarkdown,

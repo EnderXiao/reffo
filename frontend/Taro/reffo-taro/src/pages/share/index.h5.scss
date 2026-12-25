@@ -501,11 +501,34 @@
   user-select: none;
 }
 
+/* 分享页描述区需要自滚动，否则长文案会把底部操作推出视口。 */
+.share-page:not(.share-landing) .share-page__copy {
+  height: calc(40dvh - 30px);
+  max-height: calc(40dvh - 30px);
+  min-height: 0;
+}
+
 .share-page__copy-content {
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+.share-page__copy-content--scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding-bottom: 24px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-mask-image: linear-gradient(to bottom, #000000 0, #000000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000000 0, #000000 calc(100% - 24px), transparent 100%);
+}
+
+.share-page__copy-content--scroll::-webkit-scrollbar {
+  display: none;
 }
 
 .share-page__lead,
@@ -573,6 +596,12 @@
   gap: 20px;
   margin-top: 10px;
   padding: 0 2px;
+  flex: 0 0 auto;
+}
+
+.share-image-export-page .share-page__copy {
+  height: auto;
+  max-height: none;
 }
 
 .share-page__action {

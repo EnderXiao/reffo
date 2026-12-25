@@ -1,4 +1,3 @@
-import { parseDeepSeekExtractionThinking } from './deepseek-thinking'
 import { assertV5ReleaseConfiguration } from './v5-release'
 
 const NONPROD_CORS_ORIGINS = [
@@ -44,6 +43,14 @@ type AppEnv = 'local' | 'nonprod' | 'prod'
 type SupabaseProjectEnv = 'nonprod' | 'prod' | ''
 type DatabaseProvider = 'sqlite' | 'supabase'
 export type V5StructuredOutputMode = 'auto' | 'native' | 'json_object'
+export type MatchScorePolicy = 'v3' | 'shadow' | 'v4'
+
+function matchScorePolicy(value: string | undefined): MatchScorePolicy {
+  // 默认保留 #69 的 v3 宽松评分；v4/shadow 仅在显式配置时启用。
+  if (!value || value === 'v3') return 'v3'
+  if (value === 'v4' || value === 'shadow') return value
+  throw new Error('MATCH_SCORE_POLICY must be v3, shadow or v4')
+}
 
 function parseAppEnv(value: string | undefined): AppEnv {
   const normalizedValue = value?.trim().toLowerCase()
@@ -113,6 +120,17 @@ export const env = {
   DATABASE_PROVIDER: parseDatabaseProvider(process.env.DATABASE_PROVIDER),
   AUTH_REQUIRED: parseBoolean(process.env.AUTH_REQUIRED, parseAppEnv(process.env.APP_ENV) === 'prod'),
   DEV_USER_ID: process.env.DEV_USER_ID || '00000000-0000-4000-8000-000000000001',
+  // Guest generation is opt-in in every environment.
+  GUEST_GENERATION_ENABLED: parseBoolean(process.env.GUEST_GENERATION_ENABLED, false),
+  GUEST_GENERATION_ISSUE_POLICY: parseBoolean(process.env.GUEST_GENERATION_ISSUE_POLICY, false),
+  GUEST_GENERATION_TOKEN_SECRET: process.env.GUEST_GENERATION_TOKEN_SECRET || (parseAppEnv(process.env.APP_ENV) === 'local' ? 'local-only-guest-generation-token-secret' : ''),
+  GUEST_GENERATION_SESSION_TTL_MS: parsePositiveInteger(process.env.GUEST_GENERATION_SESSION_TTL_MS, 60 * 60 * 1000),
+  GUEST_GENERATION_GLOBAL_HOURLY_CAP: parsePositiveInteger(process.env.GUEST_GENERATION_GLOBAL_HOURLY_CAP, 200),
+  GUEST_GENERATION_GLOBAL_DAILY_CAP: parsePositiveInteger(process.env.GUEST_GENERATION_GLOBAL_DAILY_CAP, 1000),
+  GUEST_GENERATION_RISK_HOURLY_CAP: parsePositiveInteger(process.env.GUEST_GENERATION_RISK_HOURLY_CAP, 5),
+  GUEST_GENERATION_RISK_DAILY_CAP: parsePositiveInteger(process.env.GUEST_GENERATION_RISK_DAILY_CAP, 20),
+  GUEST_GENERATION_MAX_RESUME_CHARS: parsePositiveInteger(process.env.GUEST_GENERATION_MAX_RESUME_CHARS, 20000),
+  GUEST_GENERATION_JOB_RETENTION_MS: parsePositiveInteger(process.env.GUEST_GENERATION_JOB_RETENTION_MS, 60 * 60 * 1000),
 
   // 后台始终认证；名单仅用于引导首位 owner，数据库中的禁用/降权优先。
   DASHBOARD_OWNER_USER_IDS: parseUserIdList(process.env.DASHBOARD_OWNER_USER_IDS),
@@ -143,20 +161,16 @@ export const env = {
   OPENAI_API_KEY: process.env.OPENAI_API_KEY || '',
   OPENAI_BASE_URL: process.env.OPENAI_BASE_URL || 'https://api.deepseek.com',
   AI_MODEL: process.env.AI_MODEL || 'deepseek-v4-flash',
-  DEEPSEEK_THINKING_MODE: process.env.DEEPSEEK_THINKING_MODE || 'enabled',
-  DEEPSEEK_P01_THINKING_MODE: parseDeepSeekExtractionThinking(process.env.DEEPSEEK_P01_THINKING_MODE || 'enabled'),
-  DEEPSEEK_REASONING_EFFORT: process.env.DEEPSEEK_REASONING_EFFORT || 'high',
-  // 生产默认全局关 think 时，写作阶段（P06C）单独开低强度推理，压住证据引用错位率。
-  DEEPSEEK_WRITING_THINKING_MODE: process.env.DEEPSEEK_WRITING_THINKING_MODE || 'enabled',
-  DEEPSEEK_WRITING_REASONING_EFFORT: process.env.DEEPSEEK_WRITING_REASONING_EFFORT || 'low',
-  // DeepSeek thinking consumes the same completion budget as final output.
-  // Reserve an explicit budget when a provider caller omits maxOutputTokens.
-  DEEPSEEK_THINKING_MAX_TOKENS: parsePositiveInteger(process.env.DEEPSEEK_THINKING_MAX_TOKENS, 12000),
   AI_FALLBACK_MODELS: (process.env.AI_FALLBACK_MODELS || '')
     .split(',')
     .map((model) => model.trim())
     .filter(Boolean),
   V5_QUALITY_JUDGE_ENABLED: parseBoolean(process.env.V5_QUALITY_JUDGE_ENABLED, false),
+  DEEPSEEK_THINKING_MODE: process.env.DEEPSEEK_THINKING_MODE || 'enabled',
+  DEEPSEEK_P01_THINKING_MODE: process.env.DEEPSEEK_P01_THINKING_MODE || 'enabled',
+  DEEPSEEK_WRITING_THINKING_MODE: process.env.DEEPSEEK_WRITING_THINKING_MODE || 'enabled',
+  DEEPSEEK_WRITING_REASONING_EFFORT: process.env.DEEPSEEK_WRITING_REASONING_EFFORT || 'low',
+  MATCH_SCORE_POLICY: matchScorePolicy(process.env.MATCH_SCORE_POLICY),
   // 分步调用共享的会话级时间预算：/analyze 起算，/match、/generate、/interview 按剩余预算收紧各自上限。
   V5_SESSION_BUDGET_MS: parsePositiveInteger(process.env.V5_SESSION_BUDGET_MS, 480000),
   V5_CONTEXT_WINDOW_TOKENS: parsePositiveInteger(process.env.V5_CONTEXT_WINDOW_TOKENS, 64000),

@@ -62,7 +62,7 @@ export function buildRequirementJudgments(fit: JobFitMap, job: JobRequirementBun
       unproven.push(semantics.requiredOwnership === 'lead' ? '主导责任的直接证据尚不充分。' : '独立完成的责任边界尚未得到直接证明。')
     }
     // A numeric gate consumes the deterministic timeline, never an LLM's “present” arithmetic.
-    if (semantics?.minimumYears !== null && semantics?.minimumYears !== undefined) {
+    if (requirement.category === 'experience' && semantics?.minimumYears !== null && semantics?.minimumYears !== undefined) {
       if (duration.fullTime.months === null) {
         status = 'unproven'
         unproven.push('全职相关年限缺少完整月份或来源时点，不能把实习计入或将至今延长到运行日期。')

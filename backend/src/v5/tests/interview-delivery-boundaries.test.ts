@@ -19,6 +19,11 @@ function fixture(action = '关键动作：开展灰度和A/B测试，根据反�
       claimType, status: 'source_qualified', riskFlags: ['uncertain'], qualifiers: [] }
   })
   result.resumeEvidenceBundle.evidenceAtoms = atoms
+  result.artifact.claims = ['delivery-1', 'delivery-3'].map((id, index) => {
+    const atom = atoms.find(item => item.evidenceId === id)!
+    return {...result.artifact.claims[0]!, claimId: `delivered-boundary-${index}`,
+      outputPath: `experience.delivery.bullets[${index}]`, outputText: atom.verbatimText, evidenceIds: [id]}
+  })
   const preparation: InterviewPreparation = { schemaVersion: '5.0.0', questions: [], followUpQuestions: [], storyRecommendations: [{
     title: '一线服务语音播报项目', scopeId: template.sourceScopeId, evidenceIds: ['delivery-1', 'delivery-3'],
     background: '说明需求分析与方案验证的过程。', knownResult: null,

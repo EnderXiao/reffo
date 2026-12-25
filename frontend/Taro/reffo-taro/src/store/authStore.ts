@@ -148,6 +148,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const session = await authApi.signInWithPassword(input)
       restoreSessionPromise = null
       set({session, initialized: true, loading: false, profile: null})
+      // 登录切换账号后必须丢弃 guest 的 initialized/source resume 快照，
+      // 否则创建页 skipIfLoaded 会跳过用户源简历加载。
+      const {useSourceResumeStore} = await import('./sourceResumeStore')
+      useSourceResumeStore.getState().reset()
       return session
     } catch (error) {
       set({loading: false, error: getErrorMessage(error, '登录失败')})
